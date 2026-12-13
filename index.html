@@ -132,7 +132,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v1.5";
+const APP_VERSION = "v1.6";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -156,7 +156,7 @@ const LIVE_SEARCH_DEBOUNCE_MS = 350;
 function searchFieldHtml(id, placeholder, value, ariaLabel) {
   return `<div class="searchwrap"><input id="${id}" type="text" placeholder="${esc(placeholder)}" value="${esc(value || "")}" aria-label="${esc(ariaLabel)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"><button type="button" class="clearbtn" id="${id}-clear" aria-label="清除搜尋" style="display:${value ? "" : "none"}">✕</button></div>`;
 }
-function bindLiveSearch(input, onQuery) {
+function bindLiveSearch(input, onQuery, onEnter) {
   const clearBtn = document.getElementById(input.id + "-clear");
   let composing = false, timer = null;
   const syncClear = () => { if (clearBtn) clearBtn.style.display = input.value && !composing ? "" : "none"; };
@@ -173,6 +173,7 @@ function bindLiveSearch(input, onQuery) {
     if (e.key !== "Enter" || composing || e.isComposing) return;
     e.preventDefault();
     commit();
+    if (onEnter) onEnter(input.value);
   });
   if (clearBtn) {
     clearBtn.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus/keyboard
@@ -2670,6 +2671,10 @@ function nearbyGroupsOf(g, radiusM) {
   return out;
 }
 let planFrom = null, planTo = null, planSort = "fastest", planMode = "now";
+// Typed-but-not-yet-picked endpoint text, kept across renderPlan()
+// re-renders (sort/mode/swap/error) so typing is never lost and the
+// suggestion list can be restored under the box.
+let planFromText = "", planToText = "";
 let planTimeVal = "";
 let planResult = null; // {options, raining, messageTc, noServiceCount, submittedSort, peakHeading}
 let planError = "", planPending = false;
@@ -3348,7 +3353,33 @@ function rankPlanOptions(options, sort, raining) {
   return shown;
 }
 
-function endpointPickerHtml(id, label, ep) {
+// Exact typed-name acceptance (Crystal, 2026-12-13: typed 德信中學 in
+// 起點站， no suggestions, 搜尋最佳巴士 only said 請先選擇）. Root cause
+// of the missing suggestions: the selected-endpoint 清除 button and the
+// search box ✕ clear shared the id `${id}-clear`, so bindEndpointPicker
+// found the (hidden) ✕, treated the picker as already-selected and
+// returned before ever binding live search — typing did nothing and
+// the ✕ never appeared. The selected clear is now `${id}-epclear` and
+// the picker state is passed explicitly. On top of that, a full typed
+// name that matches exactly one grouped stop or one place is accepted
+// on Enter / 搜尋最佳巴士； same-name multiples stay a choice in the
+// suggestion list, never a guess. Aligned with the space StopPicker.
+function resolveExactEndpoint(text) {
+  const q = (text || "").trim();
+  if (!q) return null;
+  const fq = flat(q);
+  if (!fq) return null;
+  const groups = GROUPS.filter((g) => flat(g.nameTc) === fq || flat(g.nameEn) === fq);
+  const places = PLACES.filter((pl) => [pl.nameTc, pl.nameEn, ...(pl.aliases || [])].some((n) => flat(n) === fq));
+  if (groups.length === 1 && places.length === 0) return { type: "group", idx: groups[0].idx };
+  if (places.length === 1 && groups.length === 0) return { type: "place", place: places[0] };
+  if (groups.length + places.length > 1) return { ambiguous: true };
+  return null;
+}
+function endpointNameTc(ep) {
+  return ep.type === "place" ? ep.place.nameTc : GROUPS[ep.idx].nameTc;
+}
+function endpointPickerHtml(id, label, ep, text) {
   if (ep) {
     const labelText = ep.type === "place" ? `📍 ${ep.place.nameTc}（所有車站）` : GROUPS[ep.idx].nameTc;
     const sub = ep.type === "place" ? `${ep.place.nameEn} · 系統會比較附近全部車站` : GROUPS[ep.idx].nameEn;
@@ -3356,38 +3387,69 @@ function endpointPickerHtml(id, label, ep) {
       <div class="card" style="display:flex;align-items:center;gap:10px">
         <div style="flex:1;min-width:0"><span class="bold">${esc(labelText)}</span>${ep.type === "group" ? coChips(GROUPS[ep.idx].cos) : ""}
         <span class="enname" style="display:block">${esc(sub)}</span></div>
-        <button class="btn2" id="${id}-clear" aria-label="清除${label}">清除</button>
+        <button class="btn2" id="${id}-epclear" aria-label="清除${label}">清除</button>
       </div></div>`;
   }
   return `<div style="margin:10px 0"><label class="dim small bold" for="${id}">${label}</label>
-    <div class="searchrow">${searchFieldHtml(id, "輸入車站或地點名稱（如 時代廣場）", "", label)}</div>
+    <div class="searchrow">${searchFieldHtml(id, "輸入車站或地點名稱（如 時代廣場）", text || "", label)}</div>
     <div id="${id}-list" class="picklist"></div></div>`;
 }
-function bindEndpointPicker(id, setEp) {
-  const clear = document.getElementById(`${id}-clear`);
-  if (clear) { clear.addEventListener("click", () => { setEp(null); renderPlan(); }); return; }
+function renderPickerSuggestions(id, setEp, setText) {
   const input = document.getElementById(id);
   const list = document.getElementById(`${id}-list`);
+  if (!input || !list) return;
+  const q = input.value.trim();
+  if (!q) { list.innerHTML = ""; return; }
+  const { place, candidates } = findPlaces(q);
+  const found = searchGroups(q);
+  const groups = found.groups.slice(0, 12);
+  if (!place && !candidates.length && !groups.length) {
+    list.innerHTML = `<p class="dim small">找不到「${esc(q)}」相關車站或地點，請試其他名稱。</p>`;
+    return;
+  }
+  list.innerHTML = (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${esc(place.nameEn)} · 比較附近 600 米內車站</span></button>` : "")
+    + candidates.map((pl) => `<button data-place="${esc(pl.id)}" aria-label="選擇地點 ${esc(pl.nameTc)}（所有車站）"><span class="bold accent">📍 ${esc(pl.nameTc)}（所有車站）</span></button>`).join("")
+    + (found.fuzzy && groups.length ? `<p class="dim small">相近名稱嘅車站：</p>` : "")
+    + groups.map((g) => `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}"><span class="bold">${esc(g.nameTc)}</span>${coChips(g.cos)}${g.qualifierTc ? `<span class="dim small"> · ${esc(g.qualifierTc)}</span>` : ""}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">途經：${esc(groupRoutesText(g))}</span></button>`).join("");
+  list.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => {
+    const ep = { type: "group", idx: +b.dataset.group };
+    setEp(ep);
+    setText(endpointNameTc(ep));
+    renderPlan();
+    if (planFrom && planTo && planResult) runPlan();
+  }));
+  list.querySelectorAll("[data-place]").forEach((b) => b.addEventListener("click", () => {
+    const ep = { type: "place", place: PLACES.find((x) => x.id === b.dataset.place) };
+    setEp(ep);
+    setText(endpointNameTc(ep));
+    renderPlan();
+    if (planFrom && planTo && planResult) runPlan();
+  }));
+}
+function bindEndpointPicker(id, ep, setEp, getText, setText) {
+  if (ep) {
+    const clear = document.getElementById(`${id}-epclear`);
+    if (clear) clear.addEventListener("click", () => { setEp(null); setText(""); renderPlan(); });
+    return;
+  }
+  const input = document.getElementById(id);
   if (!input) return;
   bindLiveSearch(input, (value) => {
-    const q = value.trim();
-    if (!q) { list.innerHTML = ""; return; }
-    const { place, candidates } = findPlaces(q);
-    const groups = searchGroups(q).groups.slice(0, 12);
-    list.innerHTML = (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${esc(place.nameEn)} · 比較附近 600 米內車站</span></button>` : "")
-      + candidates.map((p) => `<button data-place="${esc(p.id)}" aria-label="選擇地點 ${esc(p.nameTc)}（所有車站）"><span class="bold accent">📍 ${esc(p.nameTc)}（所有車站）</span></button>`).join("")
-      + groups.map((g) => `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}"><span class="bold">${esc(g.nameTc)}</span>${coChips(g.cos)}${g.qualifierTc ? `<span class="dim small"> · ${esc(g.qualifierTc)}</span>` : ""}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">途經：${esc(groupRoutesText(g))}</span></button>`).join("");
-    list.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => {
-      setEp({ type: "group", idx: +b.dataset.group });
+    setText(value);
+    renderPickerSuggestions(id, setEp, setText);
+  }, (value) => {
+    // Enter accepts an unambiguous exact typed name at once.
+    const r = resolveExactEndpoint(value);
+    if (r && !r.ambiguous) {
+      setEp(r);
+      setText(endpointNameTc(r));
       renderPlan();
       if (planFrom && planTo && planResult) runPlan();
-    }));
-    list.querySelectorAll("[data-place]").forEach((b) => b.addEventListener("click", () => {
-      setEp({ type: "place", place: PLACES.find((x) => x.id === b.dataset.place) });
-      renderPlan();
-      if (planFrom && planTo && planResult) runPlan();
-    }));
+    }
   });
+  // Restore suggestions under preserved text after a re-render
+  // (sort/mode/swap/error) without touching focus or the box.
+  if (getText().trim()) renderPickerSuggestions(id, setEp, setText);
 }
 
 function renderPlan() {
@@ -3398,9 +3460,9 @@ function renderPlan() {
     ${peakNowBanner()}
     <h2>由起點搵最佳巴士</h2>
     <p class="dim small">起點同目的地可以揀車站，或者揀「地點（所有車站）」— 系統會比較附近全部車站，話你知去邊個站上／落車。</p>
-    ${endpointPickerHtml("from", "起點站", planFrom)}
+    ${endpointPickerHtml("from", "起點站", planFrom, planFromText)}
     <div style="text-align:center"><button class="btn2 accent" id="swap" aria-label="交換起點和目的地">⇅ 交換</button></div>
-    ${endpointPickerHtml("to", "目的地站", planTo)}
+    ${endpointPickerHtml("to", "目的地站", planTo, planToText)}
     <div class="seg seg3" role="group" aria-label="出發時間方式">
       ${[["now", "現在出發"], ["leave", "出發時間"], ["arrive", "到達時間"]].map(([m, label]) =>
         `<button data-timemode="${m}" class="${planMode === m ? "on" : ""}" aria-pressed="${planMode === m}">${label}</button>`).join("")}
@@ -3416,10 +3478,11 @@ function renderPlan() {
     ${planError ? `<p class="err" role="alert">${esc(planError)}</p>` : ""}
     <div id="planresults">${planResult ? planResultsHtml() : ""}</div>
     ${footerHtml()}`;
-  bindEndpointPicker("from", (ep) => { planFrom = ep; });
-  bindEndpointPicker("to", (ep) => { planTo = ep; });
+  bindEndpointPicker("from", planFrom, (ep) => { planFrom = ep; }, () => planFromText, (v) => { planFromText = v; });
+  bindEndpointPicker("to", planTo, (ep) => { planTo = ep; }, () => planToText, (v) => { planToText = v; });
   document.getElementById("swap").addEventListener("click", () => {
     [planFrom, planTo] = [planTo, planFrom];
+    [planFromText, planToText] = [planToText, planFromText];
     renderPlan();
     if (planResult && planFrom && planTo) runPlan();
   });
@@ -3443,8 +3506,36 @@ function renderPlan() {
 }
 async function runPlan() {
   planError = "";
+  // Accept an unambiguous exact typed name on search, so typing the
+  // full name and pressing 搜尋最佳巴士 works even without tapping a
+  // suggestion. Ambiguous / unknown typed names get a specific
+  // message and the suggestions stay under the box to choose from.
+  const resolveSide = (ep, text, label) => {
+    if (ep) return { ep };
+    const q = (text || "").trim();
+    if (!q) return { ep: null, label, missing: true };
+    const r = resolveExactEndpoint(q);
+    if (r && !r.ambiguous) return { ep: r, resolved: true };
+    return { ep: null, label, text: q, ambiguous: !!(r && r.ambiguous) };
+  };
+  const rf = resolveSide(planFrom, planFromText, "起點站");
+  const rt = resolveSide(planTo, planToText, "目的地站");
+  if (rf.resolved) { planFrom = rf.ep; planFromText = endpointNameTc(rf.ep); }
+  if (rt.resolved) { planTo = rt.ep; planToText = endpointNameTc(rt.ep); }
   if (!planFrom || !planTo) {
-    planError = "請先選擇起點和目的地（車站或地點）。";
+    const parts = [];
+    for (const r of [rf, rt]) {
+      if (r.ep) continue;
+      if (r.text) parts.push(r.ambiguous
+        ? `「${r.text}」有多個車站／地點，請喺${r.label}下面嘅建議揀一個。`
+        : `搵唔到「${r.text}」，請喺${r.label}下面嘅建議揀車站或地點，或改用其他名稱。`);
+    }
+    const missing = [rf, rt].filter((r) => !r.ep && r.missing).map((r) => r.label);
+    planError = parts.length
+      ? parts.join("") + (missing.length ? `請同時選擇${missing.join("和")}。` : "")
+      : missing.length === 1
+        ? `請先選擇${missing[0]}（車站或地點）。`
+        : "請先選擇起點和目的地（車站或地點）。";
     renderPlan();
     return;
   }
@@ -3674,6 +3765,7 @@ function renderAbout() {
     ]],
     ["行程規劃", [
       "揀起點同目的地，比較最快／最平／最少轉乘；可選現在出發、出發時間或到達時間。",
+      "起點／目的地打字即時出建議，點按揀站；打足全名而只得一個吻合（車站或地點），按「搜尋最佳巴士」會自動揀嗰個；同名多個站就要自己揀，唔會亂估。",
       "直達、轉車一次、轉車兩次都考慮；轉兩次只會喺冇更好選擇、或者真係更快更平時出現。",
       "起點／目的地可以揀「地點（所有車站）」：自動比較附近 600 米內車站，寫明去邊站上落車、行幾遠。",
       "步行轉乘只喺慳到時間或車費時建議，用實際行人路線計距離同時間；要繞好遠（約 800 米以上）就唔建議。",
