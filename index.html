@@ -14,26 +14,26 @@
 <title>香港巴士路線及到站時間</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-:root{--bg:#101418;--surface:#1a2129;--surface2:#222c38;--text:#f4f6f8;--dim:#9fb0c0;--border:#2a3442;--accent:#ffb000;--on-accent:#1a1200;--red:#fca5a5}
+:root{--bg:#101418;--surface:#1a2129;--surface2:#222c38;--text:#f4f6f8;--dim:#bccddd;--border:#354456;--accent:#ffb000;--on-accent:#1a1200;--red:#fca5a5}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang HK","PingFang TC","Microsoft JhengHei",sans-serif;font-size:16px;line-height:1.45}
 body{padding-top:env(safe-area-inset-top)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
-#app{max-width:760px;margin:0 auto;padding:12px 14px calc(86px + env(safe-area-inset-bottom))}
-h1{font-size:22px;margin:4px 0 2px}
-h2{font-size:19px;margin:16px 0 8px}
-.sub{color:var(--dim);font-size:13px;margin:0 0 10px}
-.card{background:var(--surface);border-radius:12px;padding:10px 12px;margin:8px 0;position:relative}
+#app{max-width:760px;margin:0 auto;padding:16px 18px calc(92px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
+h1{font-size:22px;margin:8px 0 4px}
+h2{font-size:19px;margin:24px 0 12px}
+.sub{color:var(--dim);font-size:13px;margin:0 0 14px;line-height:1.65}
+.card{background:var(--surface);border-radius:12px;padding:14px 16px;margin:12px 0;position:relative}
 .dim{color:var(--dim)} .small{font-size:13px} .accent{color:var(--accent)} .bold{font-weight:700}
-.searchrow{display:flex;gap:8px;margin:10px 0}
+.searchrow{display:flex;gap:10px;margin:14px 0}
 .searchwrap{position:relative;flex:1;min-width:0}
 .searchrow input{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 52px 12px 12px;font-size:16px;min-height:48px}
 .clearbtn{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:44px;height:44px;font-size:18px;color:var(--dim);border-radius:10px}
-.btn{background:var(--accent);color:var(--on-accent);font-weight:700;border-radius:12px;padding:10px 18px;min-height:48px}
+.btn{display:inline-flex;align-items:center;background:var(--accent);color:var(--on-accent);font-weight:700;border-radius:12px;padding:10px 18px;min-height:48px}
 .btn2{background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:9px 14px;font-weight:700}
-.chips{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+.chips{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
 .chip{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:9px 16px;font-weight:700;min-height:44px}
 .routeno{font-family:ui-monospace,Menlo,monospace;font-size:21px;font-weight:800;color:var(--accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
 .co{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:800;vertical-align:3px;margin-left:6px;color:#111}
@@ -54,7 +54,7 @@ h2{font-size:19px;margin:16px 0 8px}
 .stopmain{flex:1;min-width:0}
 .pad-count{padding-right:6rem}.pad-none{padding-right:7.5rem}
 .tapblock{display:block;width:100%;text-align:left}
-.weather{border:1px solid #2b4a6b;background:#16222e;border-radius:12px;padding:12px;margin:10px 0}
+.weather{border:1px solid #2b4a6b;background:#16222e;border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65}
 #tabbar{position:fixed;left:0;right:0;bottom:0;background:#161e27;border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1000}
 #tabbar button{flex:1;padding:13px 0 11px;font-size:17px;font-weight:700;color:var(--dim)}
 #tabbar button.on{color:var(--accent)}
@@ -68,10 +68,10 @@ select{background:var(--surface);border:1px solid var(--border);border-radius:10
 .walkleg{border-left:3px dashed var(--dim);padding:4px 0 4px 12px;margin:10px 0;color:var(--dim)}
 .notice{border:1px solid #8d6e00;background:#2e2400;border-radius:10px;padding:10px 12px;margin:8px 0}
 .err{color:var(--red);font-weight:700}
-footer{color:var(--dim);font-size:12px;text-align:center;margin:22px 0 8px;line-height:1.7}
-.peak{border:1px solid #8d6e00;background:#2e2400;border-radius:12px;padding:10px 12px;margin:10px 0;font-weight:700}
+footer{color:var(--dim);font-size:12px;text-align:center;margin:auto 0 8px;padding-top:44px;line-height:1.8}
+.peak{border:1px solid #8d6e00;background:#2e2400;border-radius:12px;padding:14px 16px;margin:12px 0;font-weight:700;line-height:1.6}
 img.preview{max-width:100%;border-radius:12px;margin:8px 0}
-.seg{display:grid;gap:4px;background:var(--surface);border-radius:10px;padding:4px;margin:10px 0}
+.seg{display:grid;gap:6px;background:var(--surface);border-radius:10px;padding:6px;margin:14px 0}
 .seg3{grid-template-columns:1fr 1fr 1fr}.seg2{grid-template-columns:1fr 1fr}
 .seg button{border-radius:8px;padding:9px 4px;font-weight:700;color:var(--dim)}
 .seg button.on{background:var(--accent);color:var(--on-accent)}
@@ -95,20 +95,20 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .locdot{width:16px;height:16px;border-radius:50%;background:#2f7bff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(47,123,255,.35)}
 .traffic{border:1px solid #7a2b2b;background:#2a1414;border-radius:10px;padding:10px 12px;margin:8px 0}
 .rain{border-radius:10px;background:#14301c;padding:10px 12px;margin:8px 0}
-.about h3{color:var(--accent);font-size:16px;margin:18px 0 4px}
+.about h3{color:var(--accent);font-size:16px;margin:28px 0 8px}
 .about ul{margin:4px 0;padding-left:20px}
-.about li{margin:4px 0;font-size:14px;line-height:1.55}
+.about li{margin:8px 0;font-size:14px;line-height:1.7}
 .deps{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px;line-height:1.6;margin-top:4px}
 .deps .gap{margin-left:8px}
 #backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1001;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
 .farechipwrap{position:relative;display:inline-flex;flex:none;vertical-align:middle}
-.farechip{border:1px solid var(--accent);border-radius:999px;padding:3px 10px;min-height:32px;font-size:13px;font-weight:800;color:var(--accent);white-space:nowrap}
+.farechip{border:1px solid var(--accent);border-radius:999px;padding:8px 14px;min-height:44px;font-size:14px;font-weight:800;color:var(--accent);white-space:nowrap}
 .faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:60;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
-.faremenu button{border-radius:7px;padding:6px 16px;text-align:left;min-height:36px;font-weight:700;color:var(--dim);white-space:nowrap}
+.faremenu button{border-radius:7px;padding:10px 20px;text-align:left;min-height:44px;font-weight:700;color:var(--dim);white-space:nowrap}
 .faremenu button.on{background:var(--accent);color:var(--on-accent)}
 .farechiprow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:8px 0}
 .etastatus{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:8px 0}
-.refreshbtn{color:var(--accent);font-weight:800;min-height:32px;padding:2px 4px;white-space:nowrap}
+.refreshbtn{color:var(--accent);font-weight:800;min-height:44px;padding:8px;white-space:nowrap}
 </style>
 </head>
 <body>
@@ -142,7 +142,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v1.9";
+const APP_VERSION = "v2.0";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -1806,7 +1806,7 @@ const openRoute = (routeIdx, seq, backLabel) => navigate({ name: "route", routeI
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
 function footerHtml() {
   const built = DATA.builtAt ? new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false }) : "";
-  return `<footer>資料最後更新：${esc(built)}<br>${esc(APP_VERSION_LABEL)}<br>資料來源：運輸署及營辦商公開數據（data.etabus.gov.hk、rt.data.gov.hk、運輸署路線及車費數據）、香港天文台；地圖 © OpenStreetMap contributors。<br>嶼巴暫未提供即時到站時間。<br>本頁不會顯示乘客量／載客情況，官方到站數據並無提供；車站亦無逐站有蓋資料，故不顯示遮蓋資訊。</footer>`;
+  return `<footer>資料最後更新：${esc(built)}<br>${esc(APP_VERSION_LABEL)}</footer>`;
 }
 
 // ---- search: groups / places / routes (typo-tolerant, totals) ----
@@ -2303,8 +2303,7 @@ function renderPhotoSearch(zone) {
   zone.innerHTML = `<div class="card">
     <button class="tapblock bold" id="phototoggle" aria-expanded="${photoState.open}">📷 影相搵站 ${photoState.open ? "▴" : "▾"}</button>
     ${photoState.open ? `<div id="photobody">
-      <p class="dim small">影低巴士站牌，頁面會喺你部電話讀取站名／編號／路線編號再配對車站。相片唔會離開部電話，唔會用 AI 模型，亦唔會計任何用量；準確度低過空間版本，請喺候選車站入面揀返啱嗰個。</p>
-      <p class="dim small">影清楚站名，最好連編號同路線一齊影，令站牌佔畫面大啲，避開反光。讀唔清楚會直接講，唔會亂估遠處車站。</p>
+      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌，自動搵出車站。影清楚站名同路線編號，避免反光。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <div id="photoresult"></div>
     </div>` : ""}
