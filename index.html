@@ -130,7 +130,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v1.3";
+const APP_VERSION = "v1.4";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -255,6 +255,55 @@ const peakNowBanner = () => { const l = peakNowLabel(); return l ? peakBanner(`�
 
 // ---- service pattern / labels / first-last ----
 function serviceOn(r, serviceDay) { return r.services.filter((s) => s.days[serviceDay] === "1"); }
+// Service-hours summary (Crystal, 2026-12-13): days with identical
+// first/last times are grouped and shown once — 每日 / 星期一至五 /
+// 星期一至六 / 星期六、日及公眾假期 — instead of listing every weekday.
+// Only days whose hours actually differ are listed separately; nothing
+// is dropped. Public holidays run the Sunday pattern in this app, so a
+// group containing Sunday carries 及公眾假期， and a route with no Sunday
+// service says 公眾假期不設服務. Identical logic in client/src/App.tsx
+// (serviceHoursSummary) so website and space wording match exactly.
+function serviceDaysLabel(days) {
+  if (days.length === 7) return "每日";
+  const names = ["一", "二", "三", "四", "五", "六", "日"];
+  const parts = [];
+  for (let i = 0; i < days.length; ) {
+    let j = i;
+    while (j + 1 < days.length && days[j + 1] === days[j] + 1) j++;
+    const start = days[i], end = days[j];
+    if (end - start >= 2) parts.push(`${names[start]}至${names[end]}`);
+    else for (let k = start; k <= end; k++) parts.push(names[k]);
+    i = j + 1;
+  }
+  return `星期${parts.join("、")}${days.includes(6) ? "及公眾假期" : ""}`;
+}
+function serviceHoursSummary(services) {
+  const perDay = Array.from({ length: 7 }, () => null);
+  for (const s of services) {
+    for (let d = 0; d < 7; d++) {
+      if (s.days[d] !== "1") continue;
+      const cur = perDay[d];
+      perDay[d] = cur
+        ? { first: Math.min(cur.first, s.first), last: Math.max(cur.last, s.last) }
+        : { first: s.first, last: s.last };
+    }
+  }
+  if (perDay.every((x) => x == null)) return "暫無班次資料（特別日子服務以營辦商公布為準）";
+  const groups = new Map();
+  perDay.forEach((x, d) => {
+    if (!x) return;
+    const key = `${x.first}-${x.last}`;
+    const g = groups.get(key);
+    if (g) g.days.push(d);
+    else groups.set(key, { days: [d], first: x.first, last: x.last });
+  });
+  const parts = [...groups.values()].map(
+    (g) => `${serviceDaysLabel(g.days)} ${fmtMin(g.first)}${g.last !== g.first ? `–${fmtMin(g.last)}` : ""}`,
+  );
+  if (!perDay[6]) parts.push("公眾假期不設服務");
+  return parts.join(" · ");
+}
+
 function serviceLabel(r) {
   const now = hktNow();
   if (r.services.length === 0) return "暫無班次資料";
@@ -1729,12 +1778,7 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     || ROUTES.find((x) => x !== r && x.src === r.src && x.route === r.route && x.bound !== r.bound);
   const ff = frontFare(r);
   const changes = sectionalSummary(r);
-  const svcText = r.services.length
-    ? ["一","二","三","四","五","六","日"].map((d, i) => {
-        const s = serviceOn(r, i);
-        return s.length ? `星期${d} ${fmtMin(Math.min(...s.map((x) => x.first)))}–${fmtMin(Math.max(...s.map((x) => x.last)))}` : null;
-      }).filter(Boolean).join(" · ")
-    : "";
+  const svcText = serviceHoursSummary(r.services);
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
     <div style="margin-top:6px"><span class="routeno" style="font-size:28px">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>
@@ -3559,6 +3603,7 @@ function renderAbout() {
       "打路線編號（如 1A、968）或地點／站名（如 沙田、時代廣場）即時搜尋，打錯一字都搵到相近站名。",
       "結果太多會有「顯示更多」；名稱太籠統會列出可能地點俾你揀，唔會亂估。",
       "點入路線睇沿途車站、即時班次（下 2–3 班，約 45 秒更新一次）、車費同首尾班車。",
+      "服務時間（總站開出）會合併相同日子：每日／星期一至五／星期六、日及公眾假期咁寫，時間唔同嘅日子先分開列；冇班次資料嘅特別日子路線會寫明以營辦商公布為準。",
       "每站先顯示中文名、英文名，然後車費（上車 $X）；分段收費由邊站開始、車費幾多，路線頁頂同嗰站都會標明。轉車站特惠價之後，下一站車費可以再升返。",
       "站名同路線編號都可以點按，跳去嗰站或嗰條路線。",
       "聯營路線顯示兩個營辦商標誌；觀光／特別服務有標明，行程規劃唔會建議搭。",
