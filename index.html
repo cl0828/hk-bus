@@ -60,7 +60,8 @@ h2{font-size:19px;margin:24px 0 12px}
 #tabbar button.on{color:var(--accent)}
 .map{height:260px;border-radius:12px;overflow:hidden;margin:8px 0;background:var(--surface)}
 .pin{background:var(--accent);color:#111;border:2px solid #111;border-radius:50%;width:26px;height:26px;line-height:22px;text-align:center;font-weight:800;font-size:13px}
-.collapsehead{width:100%;display:flex;justify-content:space-between;align-items:center;text-align:left;font-weight:700;color:var(--dim);padding:6px 2px}
+.collapsehead{width:100%;display:flex;justify-content:space-between;align-items:center;gap:12px;text-align:left;font-weight:700;color:var(--dim);padding:6px 2px}
+.collapsehead .expandlabel{flex:none;white-space:nowrap}
 .picklist{margin-top:6px}
 .picklist button{display:block;width:100%;text-align:left;background:var(--surface);border-radius:10px;padding:10px 12px;margin:6px 0}
 select{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px;min-height:48px}
@@ -101,12 +102,13 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .deps{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px;line-height:1.6;margin-top:4px}
 .deps .gap{margin-left:8px}
 #backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1001;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
-.farechipwrap{position:relative;display:inline-flex;flex:none;vertical-align:middle}
+.farechipwrap{position:relative;z-index:1100;display:inline-flex;flex:none;vertical-align:middle}
 .farechip{border:1px solid var(--accent);border-radius:999px;padding:8px 14px;min-height:44px;font-size:14px;font-weight:800;color:var(--accent);white-space:nowrap}
-.faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:60;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:1200;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
 .faremenu button{border-radius:7px;padding:10px 20px;text-align:left;min-height:44px;font-weight:700;color:var(--dim);white-space:nowrap}
 .faremenu button.on{background:var(--accent);color:var(--on-accent)}
-.farechiprow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:8px 0}
+.farechiprow{position:relative;z-index:1100;display:flex;align-items:flex-start;gap:4px 8px;margin:8px 0}
+.farenote{flex:1;min-width:0;line-height:1.5;padding-top:2px}
 .etastatus{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:8px 0}
 .refreshbtn{color:var(--accent);font-weight:800;min-height:44px;padding:8px;white-space:nowrap}
 </style>
@@ -142,7 +144,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.0";
+const APP_VERSION = "v2.1";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -352,7 +354,7 @@ function fareChipHtml() {
   return `<span class="farechipwrap"><button type="button" class="farechip" data-farechip aria-haspopup="true" aria-expanded="false" aria-label="車費類別：${label}，點按更改">${label} ▾</button><span class="faremenu" role="group" aria-label="車費類別" style="display:none">${FARE_TYPE_OPTIONS.map(([t, l]) => `<button type="button" data-faretype="${t}" class="${fareType === t ? "on" : ""}" aria-pressed="${fareType === t}">${l}</button>`).join("")}</span></span>`;
 }
 function fareChipRowHtml() {
-  return `<div class="farechiprow">${fareChipHtml()}<span class="dim small">${PROJECTED_FARE_NOTE}</span></div>`;
+  return `<div class="farechiprow">${fareChipHtml()}<span class="dim small farenote">${PROJECTED_FARE_NOTE}</span></div>`;
 }
 function bindFareChips() {
   document.querySelectorAll("[data-farechip]").forEach((chip) => {
@@ -1802,7 +1804,7 @@ function render() {
   if (tab === "plan") return renderPlan();
   return renderAbout();
 }
-const openRoute = (routeIdx, seq, backLabel) => navigate({ name: "route", routeIdx, seq: seq || null, backLabel: backLabel || "返回" });
+const openRoute = (routeIdx, seq, backLabel, replace) => navigate({ name: "route", routeIdx, seq: seq || null, backLabel: backLabel || "返回" }, null, replace);
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
 function footerHtml() {
   const built = DATA.builtAt ? new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false }) : "";
@@ -1895,13 +1897,24 @@ function nearestGroups(lat, lng, radiusM, limit) {
   return out.sort((a, b) => a.dist - b.dist).slice(0, limit);
 }
 function groupRoutesText(g) {
-  const routes = [...groupRoutes[g.idx].keys()].map((i) => ROUTES[i]);
-  if (!routes.length) return "";
+  const all = [...groupRoutes[g.idx].keys()].map((i) => ROUTES[i]);
+  if (!all.length) return "";
+  // One entry per route+destination, service variants merged — same
+  // basis as the board rows, so search and board counts agree
+  // (v2.1: 沙田市中心 search said 81, board 44+29=73).
+  const seen = new Set();
+  const routes = all.filter((r) => {
+    const k = `${r.co}|${r.route}|${flat(r.destTc.replace(/[(（]循環線[)）]$/, ""))}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
   const destCount = new Map();
   for (const r of routes) destCount.set(r.destTc, (destCount.get(r.destTc) || 0) + 1);
   const dests = [...destCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([d]) => d);
-  const preview = routes.slice(0, 4).map((r) => r.route).join("、");
-  return `往${dests.join("／")}方向 · 共 ${routes.length} 條路線（${preview}${routes.length > 4 ? "…" : ""}）`;
+  const previewRoutes = [...new Set(routes.map((r) => r.route))];
+  const preview = previewRoutes.slice(0, 4).join("、");
+  return `往${dests.join("／")}方向 · 共 ${routes.length} 條路線（${preview}${previewRoutes.length > 4 ? "…" : ""}）`;
 }
 function groupCode(g) {
   const short = g.members.map((m) => STOPS[m]).find((s) => s.stopId.length <= 6);
@@ -2062,7 +2075,7 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     ${footerHtml()}`;
   document.getElementById("back").addEventListener("click", goBack);
   bindFareChips();
-  if (reverse) document.getElementById("rev").addEventListener("click", () => openRoute(reverse.idx, null, backLabel));
+  if (reverse) document.getElementById("rev").addEventListener("click", () => openRoute(reverse.idx, null, backLabel, true)); // replace: 返回 then goes straight to search, not the other direction
   document.getElementById("refreshbtn").addEventListener("click", () => loadRouteEtas(r, highlightSeq));
   let mapShown = false, mapHandle = null;
   document.getElementById("mapbtn").addEventListener("click", async (e) => {
@@ -2699,7 +2712,7 @@ async function loadBoard(g, silent) {
   if (view.name !== "board" || view.groupIdx !== g.idx) return;
   const byKey = new Map();
   for (const row of results) {
-    const k = `${row.r.co}|${row.r.route}|${flat(row.r.destTc)}`;
+    const k = `${row.r.co}|${row.r.route}|${flat(row.r.destTc.replace(/[(（]循環線[)）]$/, ""))}`; // circular variants merge, as in space
     const prev = byKey.get(k);
     const score = (x) => (x.eta.etas.length ? 0 : 2) + (x.r.serviceType === 1 ? 0 : 1);
     if (!prev || score(row) < score(prev)) byKey.set(k, row);
@@ -2771,19 +2784,15 @@ function drawBoard(g, rows) {
     .sort((a, b) => a.row.eta.etas[0].eta.localeCompare(b.row.eta.etas[0].eta));
   const noBus = matched.filter((x) => !(x.row.eta.etas.length && !isSuspended(x.row)))
     .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
-  const labelOf = (row) => isSuspended(row) ? "此站暫停使用" : row.r.src === "nlb" ? "未有即時班次資料" : !row.eta.ok ? "未能載入班次" : (row.eta.remarks[0] || serviceLabel(row.r));
-  const counts = {};
-  for (const x of noBus) counts[labelOf(x.row)] = (counts[labelOf(x.row)] || 0) + 1;
-  const summary = Object.entries(counts).map(([k, v]) => `${k} ${v} 條`).join(" · ");
   const searching = q.length > 0;
   list.innerHTML = `
     ${searching
       ? `<p class="dim small">搵到 ${matched.length} 條路線${noBus.length ? `，${noBus.length} 條暫無班次／不設服務（已喺下面展開）` : ""}</p>`
-      : `<p class="dim small">即時班次 ${live.length} 條${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 條` : ""}</p>`}
+      : `<p class="dim small">共 ${matched.length} 條路線 · 即時班次 ${live.length} 條${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 條` : ""}</p>`}
     ${live.map((x) => boardRowHtml(x.row, x.m.via)).join("")}
     ${noBus.length ? (searching
       ? `<h2>暫無班次 / 今日不設服務（符合搜尋 ${noBus.length} 條）</h2>` + noBus.map((x) => boardRowHtml(x.row, x.m.via)).join("")
-      : `<div class="card"><button class="collapsehead" id="expandnobus" aria-expanded="${boardExpanded}" aria-label="暫無班次或今日不設服務的路線，共 ${noBus.length} 條，${boardExpanded ? "收起" : "展開"}"><span>暫無班次 / 今日不設服務（${noBus.length} 條）${summary ? `<span class="dim small" style="display:block;font-weight:400">${esc(summary)}</span>` : ""}</span><span>${boardExpanded ? "收起 ▴" : "展開 ▾"}</span></button><div id="nobuslist" style="display:${boardExpanded ? "block" : "none"}">${boardExpanded ? noBus.map((x) => boardRowHtml(x.row, x.m.via)).join("") : ""}</div></div>`)
+      : `<div class="card"><button class="collapsehead" id="expandnobus" aria-expanded="${boardExpanded}" aria-label="暫無班次或今日不設服務的路線，共 ${noBus.length} 條，${boardExpanded ? "收起" : "展開"}"><span>暫無班次 / 今日不設服務（${noBus.length} 條）</span><span class="expandlabel">${boardExpanded ? "收起 ▴" : "展開 ▾"}</span></button><div id="nobuslist" style="display:${boardExpanded ? "block" : "none"}">${boardExpanded ? noBus.map((x) => boardRowHtml(x.row, x.m.via)).join("") : ""}</div></div>`)
     : ""}
     ${!matched.length ? `<p class="dim">冇路線符合「${esc(q)}」。</p>` : ""}`;
   bindRouteCards(list, "返回車站");
