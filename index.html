@@ -157,7 +157,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.4";
+const APP_VERSION = "v2.5";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -2300,6 +2300,28 @@ async function rebuildDataFromOfficial(onProgress) {
   return { data: next, addedRoutes, updatedSeqs, routeCount: routes.length, stopCount: stops.length, partialNote, kmbSeqUpdated, kmbUnknownFetched, kmbUnknownFailed, nlbUpdated, ctbUpdated };
 }
 
+// v2.5: a GitHub Actions job in the hk-bus repo rebuilds the index
+// server-side every day (03:00 HKT) and commits data.json beside
+// index.html. 更新資料 reads that same-origin file first — no CORS, no
+// KMB browser blocking, seconds instead of a minute. Fallbacks, in
+// order: the v2.4 in-browser rebuild (data.json missing/invalid, or
+// older than 48 h so a stopped workflow never traps the phone on stale
+// data), then the embedded snapshot/cache, which is never touched on
+// failure. A data.json that is valid, fresh and not newer than the
+// current data means 已是最新資料 — no pointless rebuild.
+async function fetchSameOriginData() {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      const res = await fetch("data.json", { cache: "no-store", signal: ctrl.signal });
+      if (!res.ok) return null;
+      const d = await res.json();
+      return validDataShape(d) && d.builtAt ? d : null;
+    } finally { clearTimeout(t); }
+  } catch { return null; }
+}
+
 document.addEventListener("click", async (e) => {
   if (!e.target.closest || !e.target.closest("#dataupdatebtn") || dataUpdating) return;
   dataUpdating = true;
@@ -2308,7 +2330,32 @@ document.addEventListener("click", async (e) => {
   const say = (t) => { const el = document.getElementById("dataupdatestatus"); if (el) el.textContent = t; };
   if (btn) { btn.disabled = true; btn.textContent = "更新中…"; }
   try {
-    const result = await rebuildDataFromOfficial((t) => say(` ${t}`));
+    say(" 檢查網站資料檔案中…");
+    const fileData = await fetchSameOriginData();
+    const fileFresh = fileData
+      && Date.now() - new Date(fileData.builtAt).getTime() < 48 * 3600 * 1000;
+    const fileNewer = fileData && (!DATA.builtAt || fileData.builtAt > DATA.builtAt);
+    if (fileFresh && !fileNewer) {
+      say(" 已是最新資料。");
+      return;
+    }
+    let result;
+    if (fileFresh && fileNewer) {
+      result = { data: fileData, routeCount: fileData.routes.length, stopCount: fileData.stops.length, partialNote: fileData.partialNote || "" };
+    } else {
+      // No file, invalid file, or a stale file (workflow stopped):
+      // try the official feeds directly. A stale-but-newer file is
+      // only the last resort if that rebuild fails completely.
+      try {
+        result = await rebuildDataFromOfficial((t) => say(` ${t}`));
+      } catch (rebuildErr) {
+        if (!fileNewer) throw rebuildErr;
+        const staleNote = "網站資料檔案超過 48 小時未更新，直接下載亦失敗，暫用檔案資料";
+        result = { data: { ...fileData, partialNote: [fileData.partialNote, staleNote].filter(Boolean).join("；") },
+          routeCount: fileData.routes.length, stopCount: fileData.stops.length,
+          partialNote: [fileData.partialNote, staleNote].filter(Boolean).join("；") };
+      }
+    }
     try {
       localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(result.data));
     } catch {
@@ -4521,7 +4568,7 @@ function renderAbout() {
       "車站暫停／遷移通告以運輸署交通通告為準；巴士公司自己公佈嘅安排可能冇顯示，冇警告唔代表車站一定正常。",
       "特別日子路線（賽馬日、清明節／重陽節、活動散場）以營辦商公布為準；觀光／特別服務行程規劃唔會建議搭。",
       "公眾假期列到 2027 年；步行路線按行人網絡估算，未必反映臨時封路。",
-      "頁底「更新資料」會向官方數據源下載最新路線／站序並儲存在電話，唔使換檔案；九巴車站沿用現有資料，站序出現新車站先逐個下載。個別階段暫時失敗會自動重試，部分更新會標明邊部分沿用現有資料，完全失敗會保留現有資料並顯示邊個數據源出問題。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
+      "頁底「更新資料」會先讀網站每日自動更新嘅資料檔案（每日凌晨由官方數據源重建），冇檔案或者檔案太舊先直接向官方數據源下載最新路線／站序，結果儲存在電話，唔使換檔案；九巴車站沿用現有資料，站序出現新車站先逐個下載。個別階段暫時失敗會自動重試，部分更新會標明邊部分沿用現有資料，完全失敗會保留現有資料並顯示邊個數據源出問題。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
       `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}）；唔同即係其中一個未更新。`,
     ]],
   ];
