@@ -1374,7 +1374,7 @@ function startLocWatch() {
   if (locWatchStarted || !navigator.geolocation) return;
   locWatchStarted = true;
   navigator.geolocation.watchPosition((pos) => {
-    userLoc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading };
+    userLoc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading, accuracy: pos.coords.accuracy };
     locListeners.forEach((fn) => { try { fn(userLoc); } catch {} });
   }, () => {}, { enableHighAccuracy: true, maximumAge: 15000 });
 }
@@ -1961,11 +1961,36 @@ function renderNearby(groupIdx) {
   document.getElementById("resetmap")?.addEventListener("click", () => handle?.refit());
 }
 // 影相搵站 (website): camera-only capture, OCR on the phone
-// (Tesseract.js), location-aware candidate ranking like the space —
-// exact code / strong name+route beats GPS, far candidates are never
-// forced. Honest difference: on-phone OCR is less accurate than the
-// space's vision model; the photo never leaves the phone and no AI
-// model / weekly usage is involved.
+// (Tesseract.js), location-aware candidate ranking aligned with the
+// space — exact code / strong name+route beats GPS, far weak
+// candidates are never forced. Honest difference: on-phone OCR is
+// less accurate than the space's vision model; the photo never leaves
+// the phone and no AI model / weekly usage is involved.
+//
+// 2026-12-13 fix (Crystal's 保泰街 MA341 photo: sign 289K/681P/981P,
+// website suggested 梅窩 stops 28 km away). Root cause: the old
+// matcher treated any short stop id found anywhere in the OCR text
+// as an exact code match — NLB ids are 1, 2, 6…, so stray OCR digit
+// fragments scored +50, the false high score also suppressed the
+// high-res re-read, route numbers alone could never nominate the
+// correct stop, and location only reordered candidates instead of
+// rejecting far weak ones. The matcher below therefore:
+//   * only accepts a code match for a standalone token of length
+//     >= 4 that exactly equals a member stop id (single/double
+//     digit ids and substrings never count);
+//   * validates route tokens against the known route set (letter
+//     suffixes/prefixes, split/merged tokens, common OCR digit
+//     confusions), ignores single-digit routes as evidence, and
+//     lets >= 2 matched routes nominate a stop even when the name
+//     did not read (289K+681P+981P intersect at 保泰街）;
+//   * hard-filters candidates far from a known location unless the
+//     photo evidence is exact-code / strong name+route / a >= 3
+//     route intersection — tens-of-km weak matches are dropped and
+//     the result is an honest unreadable + retake tips instead;
+//   * OCRs several preprocessed variants (contrast-stretched full
+//     frame, centre crop upscale, inverted for white-on-colour
+//     route blocks, binarised), sparse-text page segmentation,
+//     stopping as soon as the evidence is strong.
 let photoState = { open: false };
 function renderPhotoSearch(zone) {
   if (!zone) return;
@@ -1973,7 +1998,7 @@ function renderPhotoSearch(zone) {
     <button class="tapblock bold" id="phototoggle" aria-expanded="${photoState.open}">📷 影相搵站 ${photoState.open ? "▴" : "▾"}</button>
     ${photoState.open ? `<div id="photobody">
       <p class="dim small">影低巴士站牌，頁面會喺你部電話讀取站名／編號／路線編號再配對車站。相片唔會離開部電話，唔會用 AI 模型，亦唔會計任何用量；準確度低過空間版本，請喺候選車站入面揀返啱嗰個。</p>
-      <p class="dim small">影清楚站名，最好連編號同路線一齊影，避開反光。</p>
+      <p class="dim small">影清楚站名，最好連編號同路線一齊影，令站牌佔畫面大啲，避開反光。讀唔清楚會直接講，唔會亂估遠處車站。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <div id="photoresult"></div>
     </div>` : ""}
@@ -1986,6 +2011,231 @@ function renderPhotoSearch(zone) {
   const fileInput = document.getElementById("photofile");
   if (fileInput) fileInput.addEventListener("change", () => handlePhoto(fileInput.files?.[0]));
 }
+
+// ---- photo evidence + ranking (pure; verified with simulated OCR
+// text and locations in regression, no phone needed) ----
+const KNOWN_ROUTE_NOS = new Set(ROUTES.map((r) => r.route.toUpperCase()));
+const groupRouteNos = GROUPS.map((g) => new Set([...groupRoutes[g.idx].keys()].map((ri) => ROUTES[ri].route.toUpperCase())));
+const routeGroupCount = new Map();
+for (const set of groupRouteNos) for (const n of set) routeGroupCount.set(n, (routeGroupCount.get(n) || 0) + 1);
+// Rarer routes are stronger evidence: 681P stops at far fewer groups
+// than a cross-town trunk route, so an intersection of rare routes
+// identifies a stop even when the name did not read.
+function photoRouteWeight(routeNo) {
+  const count = routeGroupCount.get(routeNo) || 999;
+  return Math.max(4, Math.min(22, 22 - 3 * Math.log2(Math.max(10, count) / 10)));
+}
+// OCR digit confusions inside a route-shaped token (68IP -> 681P,
+// 98lP -> 981P, 289K stays). Only accepted when the result is a
+// known route, so this cannot invent route numbers.
+function photoRouteNormalise(token) {
+  return token.replace(/[OQD]/g, "0").replace(/[IL|]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
+}
+function extractPhotoEvidence(text) {
+  const upper = String(text || "").toUpperCase();
+  const tokens = upper.match(/[A-Z0-9]+/g) || [];
+  const routes = new Set();
+  const poleCodes = new Set();
+  const codeTokens = new Set();
+  const addRoute = (candidate) => {
+    if (!candidate || candidate.length < 2) return; // single-digit routes: too garbage-prone as evidence
+    if (KNOWN_ROUTE_NOS.has(candidate)) routes.add(candidate);
+  };
+  const consider = (token) => {
+    if (!token || !/\d/.test(token)) return;
+    if (token.length <= 5) {
+      addRoute(token);
+      addRoute(photoRouteNormalise(token));
+    }
+    // Merged route blocks with no separator (289K681P): only
+    // letter-bearing routes may be carved out of a longer token —
+    // digit-only fragments of phone numbers / QR plates never count.
+    for (const m of token.matchAll(/[A-Z]?\d{1,3}[A-Z]/g)) {
+      addRoute(m[0]);
+      addRoute(photoRouteNormalise(m[0]));
+    }
+    if (/^[A-Z]{2}\d{3}$/.test(token)) poleCodes.add(token); // MA341 / ST175
+    if (token.length >= 4) codeTokens.add(token);
+  };
+  tokens.forEach((token, i) => {
+    const next = tokens[i + 1];
+    // "681 P" is route 681P, not also route 681: when a split join
+    // forms a known route, the bare fragment is not separate evidence.
+    const splitJoin = next && ((/^\d{1,3}$/.test(token) && /^[A-Z]$/.test(next)) || (/^[A-Z]$/.test(token) && /^\d{1,3}$/.test(next)))
+      ? token + next : null;
+    if (!splitJoin || !KNOWN_ROUTE_NOS.has(splitJoin)) consider(token);
+    else if (token.length >= 4) codeTokens.add(token);
+    if (next) {
+      // Split reads: "289 K", "MA 341", "N 271".
+      if (/^\d{1,3}$/.test(token) && /^[A-Z]$/.test(next)) consider(token + next);
+      if (/^[A-Z]$/.test(token) && /^\d{1,3}$/.test(next)) consider(token + next);
+      if (/^[A-Z]{2}$/.test(token) && /^\d{3}$/.test(next)) consider(token + next);
+    }
+  });
+  const operator = /九巴|KMB/.test(upper) ? "KMB"
+    : /城巴|CITYBUS|CTB/.test(upper) ? "CTB"
+    : /龍運|LWB/.test(upper) ? "LWB"
+    : /嶼巴|NLB/.test(upper) ? "NLB" : null;
+  // Chinese stream with spaces/punctuation removed, variant glyphs
+  // folded, so a name split by OCR spacing still matches.
+  const cjk = fold(String(text || "")).replace(/[^\u4e00-\u9fff]/g, "");
+  const enTokens = new Set(tokens);
+  return { routes: [...routes], poleCodes: [...poleCodes], codeTokens, operator, cjk, upper, enTokens };
+}
+function photoNameScore(g, ev) {
+  let score = 0;
+  const nameTc = fold(g.nameTc).replace(/[^\u4e00-\u9fff]/g, "");
+  if (nameTc.length >= 2 && ev.cjk.includes(nameTc)) score = Math.max(score, 60);
+  else {
+    const core = fold(g.nameTc.split(/[-,，(（]/)[0]).replace(/[^\u4e00-\u9fff]/g, "");
+    if (core.length >= 3 && ev.cjk.includes(core)) score = Math.max(score, 50);
+    else if (nameTc.length >= 3 && ev.cjk.length >= 3) {
+      // Longest contiguous partial read (e.g. 3 of 4 name chars).
+      let best = 0;
+      for (let i = 0; i < nameTc.length; i++) {
+        for (let j = i + 3; j <= nameTc.length; j++) {
+          if (ev.cjk.includes(nameTc.slice(i, j))) best = Math.max(best, j - i);
+          else break;
+        }
+      }
+      if (best >= 3 && best >= Math.ceil(nameTc.length * 0.6)) score = Math.max(score, 25);
+    }
+  }
+  const nameEn = g.nameEn.toUpperCase();
+  if (nameEn.length >= 4 && ev.upper.includes(nameEn)) score = Math.max(score, 50);
+  else {
+    const words = nameEn.split(/[^A-Z0-9]+/).filter((w) => w.length >= 2 && !["STREET", "ROAD", "ESTATE", "CENTRE", "CENTER"].includes(w));
+    if (words.length >= 2 && words.every((w) => ev.enTokens.has(w))) score = Math.max(score, 40);
+  }
+  return score;
+}
+// Returns { candidates, droppedFar, evidence }. loc is
+// { lat, lng, accuracy } or null; position never leaves the phone.
+function rankPhotoCandidates(text, loc) {
+  const ev = extractPhotoEvidence(text);
+  const readRoutes = new Set(ev.routes);
+  const scored = [];
+  let droppedFar = 0;
+  for (const g of GROUPS) {
+    // Exact code: standalone token, length >= 4, exactly a member id.
+    // (NLB ids 1/2/6 and substrings of longer numbers never match.)
+    const codeMatch = g.members.some((m) => {
+      const id = STOPS[m].stopId.toUpperCase();
+      return id.length >= 4 && ev.codeTokens.has(id);
+    });
+    const nameScore = photoNameScore(g, ev);
+    const routesHere = groupRouteNos[g.idx];
+    const matchedRoutes = ev.routes.filter((n) => routesHere.has(n));
+    let distM = null;
+    if (loc) {
+      distM = Math.round(Math.min(...g.members.map((m) => haversineM(loc.lat, loc.lng, STOPS[m].lat, STOPS[m].lng))));
+    }
+    const nearby = distM != null && distM <= 500;
+    const eligible = codeMatch || nameScore >= 40 || matchedRoutes.length >= 2
+      || (matchedRoutes.length === 1 && (nameScore >= 25 || nearby))
+      || (nameScore >= 25 && distM != null && distM <= 1000);
+    if (!eligible) continue;
+    let score = nameScore;
+    if (codeMatch) score += 100;
+    score += Math.min(60, matchedRoutes.reduce((sum, n) => sum + photoRouteWeight(n), 0));
+    if (matchedRoutes.length >= 2 && matchedRoutes.length === readRoutes.size) score += 15;
+    if (readRoutes.size >= 2 && matchedRoutes.length === 0) score -= 20;
+    else if (readRoutes.size === 1 && matchedRoutes.length === 0) score -= 8;
+    if (ev.operator) score += g.cos.includes(ev.operator) ? 8 : -15;
+    if (score < 30 && !codeMatch) continue;
+    // Location hard sanity filter: standing at the sign, a weak
+    // candidate tens of km away is a misread, not an answer. Exact
+    // code, strong name+route, or a >= 3-route intersection beats
+    // GPS (GPS can be wrong; the sign cannot).
+    const strongPhoto = codeMatch || (nameScore >= 50 && matchedRoutes.length >= 1)
+      || (matchedRoutes.length >= 3 && matchedRoutes.length === readRoutes.size);
+    if (loc && distM != null && !strongPhoto) {
+      const farLimit = Math.max(3000, Math.min(10000, (loc.accuracy || 0) * 4));
+      if (distM > farLimit) { droppedFar++; continue; }
+      if (distM > 1000 && nameScore < 40 && matchedRoutes.length < 2) { droppedFar++; continue; }
+    }
+    const bonus = distM != null ? 16 * Math.exp(-distM / 300) * (loc.accuracy > 100 ? Math.max(0.35, 100 / loc.accuracy) : 1) : 0;
+    const reasons = [];
+    if (codeMatch) reasons.push("編號吻合");
+    if (nameScore >= 40) reasons.push("站名吻合");
+    else if (nameScore >= 25) reasons.push("站名部分吻合");
+    if (matchedRoutes.length) reasons.push(`相入面 ${matchedRoutes.join("、")} 停呢站`);
+    scored.push({
+      g, score, codeMatch, nameScore, matchedRoutes, distM, reasons,
+      adjusted: score + bonus,
+      strong: strongPhoto || (nameScore >= 60) || (matchedRoutes.length >= 2 && (distM == null || distM <= 1000)),
+    });
+  }
+  scored.sort((a, b) => {
+    if (a.codeMatch !== b.codeMatch) return a.codeMatch ? -1 : 1;
+    if (b.adjusted !== a.adjusted) return b.adjusted - a.adjusted;
+    return (a.distM ?? 1e9) - (b.distM ?? 1e9);
+  });
+  return { candidates: scored.slice(0, 6), droppedFar, evidence: ev };
+}
+
+// ---- OCR preprocessing variants ----
+// Grayscale + percentile contrast stretch; optional invert (white
+// text on green/red route blocks) or Otsu binarisation. Sign text is
+// small in a full street photo, so centre crops are upscaled.
+function photoVariantCanvas(bmp, { crop = null, maxPx = 1600, invert = false, binarize = false } = {}) {
+  const sx = crop ? Math.round(bmp.width * crop.x) : 0;
+  const sy = crop ? Math.round(bmp.height * crop.y) : 0;
+  const sw = crop ? Math.round(bmp.width * crop.w) : bmp.width;
+  const sh = crop ? Math.round(bmp.height * crop.h) : bmp.height;
+  const scale = Math.min(2, maxPx / Math.max(sw, 1));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(sw * scale));
+  canvas.height = Math.max(1, Math.round(sh * scale));
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const d = img.data;
+  const hist = new Array(256).fill(0);
+  const gray = new Uint8ClampedArray(canvas.width * canvas.height);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const v = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    gray[p] = v; hist[v]++;
+  }
+  const total = gray.length;
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.02) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc >= total * 0.02) { hi = v; break; } }
+  if (hi <= lo) { lo = 0; hi = 255; }
+  let threshold = 128;
+  if (binarize) {
+    let sum = 0; for (let v = 0; v < 256; v++) sum += v * hist[v];
+    let sumB = 0, wB = 0, best = -1;
+    for (let v = 0; v < 256; v++) {
+      wB += hist[v]; if (!wB) continue;
+      const wF = total - wB; if (!wF) break;
+      sumB += v * hist[v];
+      const between = wB * wF * (sumB / wB - (sum - sumB) / wF) ** 2;
+      if (between > best) { best = between; threshold = v; }
+    }
+  }
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    let v = Math.max(0, Math.min(255, Math.round((gray[p] - lo) * 255 / (hi - lo))));
+    if (binarize) v = gray[p] > threshold ? 255 : 0;
+    if (invert) v = 255 - v;
+    d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+let photoOcrWorker = null;
+async function photoOcrRead(canvas, engOnly) {
+  if (!photoOcrWorker) {
+    photoOcrWorker = await Tesseract.createWorker(["chi_tra", "eng"]);
+  }
+  await photoOcrWorker.setParameters({
+    tessedit_pageseg_mode: "11", // sparse text: sign fragments, not a document
+    tessedit_char_whitelist: engOnly ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" : "",
+  });
+  const { data } = await photoOcrWorker.recognize(canvas);
+  return data.text || "";
+}
 async function handlePhoto(file) {
   if (!file) return;
   const out = document.getElementById("photoresult");
@@ -1993,14 +2243,27 @@ async function handlePhoto(file) {
   const url = URL.createObjectURL(file);
   const started = Date.now();
   let cancelled = false;
-  out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片"><p class="dim" id="photostatus">載入文字辨識中…（第一次要下載辨識資料）</p><button class="btn2" id="photocancel">取消</button>`;
+  let stageText = "載入文字辨識中…（第一次要下載辨識資料）";
+  out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片"><p class="dim" id="photostatus">${esc(stageText)}</p><button class="btn2" id="photocancel">取消</button>`;
   const tick = setInterval(() => {
     const s = document.getElementById("photostatus");
-    if (s) s.textContent = `辨識站牌文字中…已等 ${Math.round((Date.now() - started) / 1000)} 秒${Date.now() - started > 10000 ? "（網絡較慢，請稍等）" : ""}`;
+    if (s) s.textContent = `${stageText} 已等 ${Math.round((Date.now() - started) / 1000)} 秒${Date.now() - started > 15000 ? "（讀得耐啲，因為會用唔同方法再讀清楚）" : ""}`;
   }, 1000);
   document.getElementById("photocancel")?.addEventListener("click", () => {
     cancelled = true; clearInterval(tick);
     out.innerHTML = `<p class="dim">已取消。可以再影，或者直接搜尋站名。</p>`;
+  });
+  // Location in parallel; awaited briefly before the final ranking
+  // so the far-candidate filter has a fix to work with. Stays on phone.
+  startLocWatch();
+  const locReady = userLoc ? Promise.resolve(userLoc) : new Promise((resolve) => {
+    if (!navigator.geolocation) return resolve(null);
+    const timer = setTimeout(() => resolve(userLoc), 4000);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => { clearTimeout(timer); userLoc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading, accuracy: pos.coords.accuracy }; resolve(userLoc); },
+      () => { clearTimeout(timer); resolve(userLoc); },
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 4000 },
+    );
   });
   try {
     if (typeof Tesseract === "undefined") {
@@ -2012,65 +2275,59 @@ async function handlePhoto(file) {
       });
     }
     if (cancelled) return;
-    // Fast first pass at 640px; re-read at 1280px only if weak.
-    const read = async (maxPx) => {
-      const bmp = await createImageBitmap(file).catch(() => null);
-      let input = file;
-      if (bmp && bmp.width > maxPx) {
-        const canvas = document.createElement("canvas");
-        canvas.width = maxPx; canvas.height = Math.round(bmp.height * maxPx / bmp.width);
-        canvas.getContext("2d").drawImage(bmp, 0, 0, canvas.width, canvas.height);
-        input = await new Promise((res) => canvas.toBlob(res, "image/jpeg", 0.85));
-      }
-      const { data } = await Tesseract.recognize(input, "chi_tra+eng");
-      return data.text || "";
-    };
-    let text = await read(640);
-    let ranked = rankPhotoCandidates(text);
-    if (!ranked.length || ranked[0].score < 10) {
-      const text2 = await read(1280);
-      const ranked2 = rankPhotoCandidates(text2);
-      if (ranked2.length && (!ranked.length || ranked2[0].score > ranked[0].score)) { text = text2; ranked = ranked2; }
+    const bmp = await createImageBitmap(file).catch(() => null);
+    if (!bmp) throw new Error("badimage");
+    const centre = { x: 0.08, y: 0.02, w: 0.84, h: 0.82 };
+    const passes = [
+      { label: "辨識站牌文字中…", make: () => photoVariantCanvas(bmp, { maxPx: 1600 }), engOnly: false },
+      { label: "放大站牌再讀路線編號中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600 }), engOnly: true },
+      { label: "反色讀彩色路線牌中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600, invert: true }), engOnly: true },
+      { label: "放大站名再讀中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600 }), engOnly: false },
+      { label: "黑白對比再讀中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600, binarize: true }), engOnly: true },
+    ];
+    let text = "";
+    let ranked = rankPhotoCandidates(text, userLoc);
+    for (const pass of passes) {
+      if (cancelled) return;
+      stageText = pass.label;
+      const status = document.getElementById("photostatus");
+      if (status) status.textContent = stageText;
+      text += "\n" + await photoOcrRead(pass.make(), pass.engOnly);
+      ranked = rankPhotoCandidates(text, userLoc);
+      if (ranked.candidates[0]?.strong) break;
     }
     if (cancelled) return;
+    const loc = await locReady;
+    ranked = rankPhotoCandidates(text, loc);
     clearInterval(tick);
     const secs = ((Date.now() - started) / 1000).toFixed(1);
-    const routeNos = [...new Set((text.toUpperCase().match(/\b[A-Z]?\d{1,3}[A-Z]?\b/g) || []))];
-    out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片">
-      <p class="dim small">辨識完成（${secs} 秒）。讀到嘅路線編號：${routeNos.length ? esc(routeNos.join("、")) : "冇"}${ranked.length ? "。可能係以下車站，請揀返啱嗰個：" : "。讀唔到站名，請影近啲、影清楚站名同編號、避開反光再試，或者直接搜尋站名。"}</p>`
-      + ranked.map(({ g, distM }) => groupCardHtml(g, distM != null ? `<span class="small accent" style="display:block">距離你約 ${distM} 米</span>` : "")).join("");
+    const ev = ranked.evidence;
+    const readBits = [
+      ev.routes.length ? `路線 ${ev.routes.join("、")}` : null,
+      ev.poleCodes.length ? `站柱編號 ${ev.poleCodes.join("、")}` : null,
+    ].filter(Boolean).join(" · ");
+    let html = `<img class="preview" src="${url}" alt="巴士站牌相片">
+      <p class="dim small">辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : "。讀唔到清楚嘅路線編號"}。</p>`;
+    if (ranked.candidates.length) {
+      html += `<p class="small bold">可能係以下車站，請揀返啱嗰個：</p>`
+        + ranked.candidates.map(({ g, distM, reasons }) => groupCardHtml(g,
+          `<span class="small accent" style="display:block">${esc(reasons.join(" · "))}${distM != null ? ` · 距離你約 ${distM} 米` : ""}</span>`)).join("");
+    } else {
+      html += `<p class="small" role="status">讀唔清楚，唔敢亂估係邊個站${ranked.droppedFar ? "（讀到嘅字只配對到距離你好遠嘅車站，同你而家位置唔吻合，所以冇顯示）" : ""}。請再影：企近啲、令站牌佔畫面一半以上、影埋站名同路線牌、避開反光同巴士廣告；或者直接搜尋站名。</p>`;
+      if (loc) {
+        const near = nearestGroups(loc.lat, loc.lng, 400, 5);
+        if (near.length) {
+          html += `<p class="small bold" style="margin-top:10px">定位附近車站（唔係相片辨識結果，請自行確認）：</p>`
+            + near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">距離你約 ${Math.round(dist)} 米</span>`)).join("");
+        }
+      }
+    }
+    out.innerHTML = html;
     bindGroupCards(out, "返回搜尋");
   } catch {
     clearInterval(tick);
     if (!cancelled) out.innerHTML = `<p class="err">文字辨識未能載入（需要網絡下載辨識資料），請直接搜尋站名。</p>`;
   }
-}
-function rankPhotoCandidates(text) {
-  const upper = text.toUpperCase();
-  const routeNos = [...new Set((upper.match(/\b[A-Z]?\d{1,3}[A-Z]?\b/g) || []))];
-  const scored = [];
-  for (const g of GROUPS) {
-    let score = 0;
-    const code = groupCode(g);
-    if (code && upper.includes(code.toUpperCase())) score += 50; // exact code beats GPS
-    if (g.nameTc.length >= 2 && text.includes(g.nameTc)) score += 20;
-    else if (g.nameTc.length >= 4 && text.includes(g.nameTc.slice(0, 4))) score += 8;
-    if (g.nameEn.length >= 4 && upper.includes(g.nameEn.toUpperCase().slice(0, 12))) score += 10;
-    if (score > 0) {
-      const routesHere = new Set([...groupRoutes[g.idx].keys()].map((ri) => ROUTES[ri].route));
-      score += routeNos.filter((n) => routesHere.has(n)).length * 3;
-      const distM = userLoc ? Math.round(haversineM(userLoc.lat, userLoc.lng, g.lat, g.lng)) : null;
-      scored.push({ g, score, distM });
-    }
-  }
-  // Strong name/code matches first; location only reorders comparable
-  // candidates, and far candidates are shown with distance, not hidden.
-  scored.sort((a, b) => {
-    if (Math.abs(a.score - b.score) >= 10) return b.score - a.score;
-    if (a.distM != null && b.distM != null) return a.distM - b.distM || b.score - a.score;
-    return b.score - a.score;
-  });
-  return scored.slice(0, 8);
 }
 
 // ---- stop board (serving-now, grouped no-bus, search, notices) ----
@@ -3313,9 +3570,9 @@ function renderAbout() {
     ["影相搵站", [
       "喺「車站」頁撳「影相搵站」，影低站牌，就讀出站名、編號同路線，列出最可能嘅車站俾你揀。",
       "影清楚站名，最好連編號同路線一齊影，避開反光；讀唔到會教你點影，唔會亂估。",
-      "先用細相快速讀，唔夠清楚會自動用高清版再讀，唔使重影；會顯示等咗幾耐，可以取消。",
+      "會用唔同方法讀幾次（放大、反色讀彩色路線牌、黑白對比），讀得清楚就停，唔使重影；會顯示等咗幾耐，可以取消。",
       "俾定位權限的話，會顯示每個候選站距離你幾遠，企喺旁邊嗰個排前啲。",
-      "但位置只係輔助：編號完全吻合嘅站永遠排第一；候選站全部好遠，唔會夾硬揀最近嗰個。",
+      "但位置只係輔助：編號完全吻合、或者站名加路線都吻合嘅站，唔會俾定位推翻；證據弱又距離你好遠（例如幾十公里）嘅候選站會直接唔顯示，讀唔清楚會叫你再影，唔會亂估。",
       "私隱：文字辨識喺你部電話運行，相片唔會離開部電話，唔會用 AI 模型，亦唔會計任何用量。位置只喺你部手機用，唔傳送、唔儲存。唔俾定位，照樣用到。",
       "同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高；網站版用電話文字辨識，較易讀錯，所以一定要喺候選站入面揀返啱嗰個。",
     ]],
