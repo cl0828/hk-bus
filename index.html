@@ -124,6 +124,15 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // road-following map lines routed with OSRM over OpenStreetMap, the
 // same services the space uses. Photo search OCR runs on the phone
 // (no AI model, no usage) — the one honest accuracy difference.
+// Shared release version for the website AND the Muse space
+// (client/src/App.tsx carries the identical constant). Increment on
+// every release and keep the two in sync: if the numbers differ, one of
+// the two is out of date. Shown in the footer of every view (with
+// 資料最後更新） and in 說明； every release message and regression test
+// report states it for both versions.
+const APP_VERSION = "v1.3";
+const APP_VERSION_DATE = "2026-12-13";
+const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴" };
@@ -1487,7 +1496,7 @@ const openRoute = (routeIdx, seq, backLabel) => navigate({ name: "route", routeI
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
 function footerHtml() {
   const built = DATA.builtAt ? new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false }) : "";
-  return `<footer>資料最後更新：${esc(built)}<br>資料來源：運輸署及營辦商公開數據（data.etabus.gov.hk、rt.data.gov.hk、運輸署路線及車費數據）、香港天文台；地圖 © OpenStreetMap contributors。<br>嶼巴暫未提供即時到站時間；車費來自運輸署路線及車費數據快照${DATA.fareSnapshotDate ? `（${esc(DATA.fareSnapshotDate)} 建立）` : ""}，個別方向未有配對會以「車費不詳」顯示。<br>本頁不會顯示乘客量／載客情況，官方到站數據並無提供；車站亦無逐站有蓋資料，故不顯示遮蓋資訊。</footer>`;
+  return `<footer>資料最後更新：${esc(built)}<br>${esc(APP_VERSION_LABEL)}<br>資料來源：運輸署及營辦商公開數據（data.etabus.gov.hk、rt.data.gov.hk、運輸署路線及車費數據）、香港天文台；地圖 © OpenStreetMap contributors。<br>嶼巴暫未提供即時到站時間；車費來自運輸署路線及車費數據快照${DATA.fareSnapshotDate ? `（${esc(DATA.fareSnapshotDate)} 建立）` : ""}，個別方向未有配對會以「車費不詳」顯示。<br>本頁不會顯示乘客量／載客情況，官方到站數據並無提供；車站亦無逐站有蓋資料，故不顯示遮蓋資訊。</footer>`;
 }
 
 // ---- search: groups / places / routes (typo-tolerant, totals) ----
@@ -3400,14 +3409,24 @@ function planCardHtml(opt, index, shown) {
   if (planSort === "cheapest" && index === 0) tags.push(`<span class="tag accent">最平</span>`);
   if (opt.walkOnly) tags.push(`<span class="tag">🚶 步行直達 · 不用搭車</span>`);
   else if (opt.transfers >= 2) tags.push(`<span class="tag">轉車兩次</span>`);
+  // Walking tags account for EVERY walk, not just transfer walks:
+  // 「轉車不用行」 only when truly no walking anywhere; a same-stop
+  // transfer with a place walk is 「轉車同站」 + endpoint tag(s) below
+  // (Crystal's 43X→73A screenshot 2026-12-13: 沙田第一城 same-stop
+  // transfer but 235 m walk 火炭村→火炭站 at the end). Aligned with space.
+  const hasEndpointWalk = startWalk != null || endWalk != null;
   if (!opt.walkOnly && opt.transfers === 0) tags.push(`<span class="tag">直達 · 不用轉車</span>`);
-  else if (!opt.walkOnly && walkLegs.length === 0) tags.push(`<span class="tag">轉車不用行</span>`);
-  else if (walkLegs.length) {
+  else if (!opt.walkOnly && walkLegs.length === 0) tags.push(`<span class="tag">${hasEndpointWalk ? "轉車同站" : "轉車不用行"}</span>`);
+  else if (!opt.walkOnly && walkLegs.length) {
     const totalDist = walkLegs.reduce((s, l) => s + (l.distM || 0), 0);
     const totalMin = walkLegs.reduce((s, l) => s + (l.walkMin || 0), 0);
     const label = opt.transfers >= 2 ? (walkLegs.length >= 2 ? "兩次轉車都要行一段路" : "其中一次轉車要行一段路") : "轉車要行一段路";
     tags.push(`<span class="tag">${label}${totalDist ? ` · ${walkLegs.length > 1 ? "合共" : ""}約 ${totalDist} 米` : ""}${totalMin ? ` · ${totalMin} 分鐘` : ""}</span>`);
   }
+  // Endpoint walks get their own tags in every case (direct, same-stop
+  // or walking transfer) so tags, card body and map agree.
+  if (!opt.walkOnly && startWalk) tags.push(`<span class="tag">🚶 步行去上車站${startWalk.distM != null ? ` · 約 ${startWalk.distM} 米` : ""}${startWalk.walkMin != null ? ` · ${startWalk.walkMin} 分鐘` : ""}</span>`);
+  if (!opt.walkOnly && endWalk) tags.push(`<span class="tag">🚶 步行去目的地${endWalk.distM != null ? ` · 約 ${endWalk.distM} 米` : ""}${endWalk.walkMin != null ? ` · ${endWalk.walkMin} 分鐘` : ""}</span>`);
   if (busLegs[0]?.isFirst) tags.push(`<span class="tag green">頭班車</span>`);
   if (busLegs.some((l) => l.isLast)) tags.push(`<span class="tag red">尾班車 · 錯過就冇車</span>`);
   if (opt.noticeWarnings.some((w) => w.kind === "suspended")) tags.push(`<span class="tag red">⚠️ 車站暫停使用</span>`);
@@ -3561,6 +3580,7 @@ function renderAbout() {
       "直達、轉車一次、轉車兩次都考慮；轉兩次只會喺冇更好選擇、或者真係更快更平時出現。",
       "起點／目的地可以揀「地點（所有車站）」：自動比較附近 600 米內車站，寫明去邊站上落車、行幾遠。",
       "步行轉乘只喺慳到時間或車費時建議，用實際行人路線計距離同時間；要繞好遠（約 800 米以上）就唔建議。",
+      "標籤點睇：「轉車不用行」即係全程真係唔使行；「轉車同站」即係轉車嗰陣同站，但起點／目的地仲要行，會另外標明「步行去上車站／步行去目的地」同距離時間；「轉車要行一段路」先係轉車嗰陣要行去另一站。",
       "「約 X 分鐘」係出發到到達；要等車會另外寫明「連等車合共」；「最快」按連等車總時間排。",
       "落雨會優先直達／同站轉乘、少步行嘅方案（只影響約未來 3 小時嘅規劃）。",
       `繁忙時段（${PEAK_DEFINITION_TC}）會有提醒，車程估算會調高約 18%。`,
@@ -3585,6 +3605,7 @@ function renderAbout() {
     ]],
     ["資料來源與限制", [
       "涵蓋九巴、龍運、城巴、嶼巴；資料來自運輸署同各巴士公司公開數據，天氣來自香港天文台。",
+      `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}，頁底同呢度都睇到）；兩個版本號碼唔同，即係其中一個未更新。`,
       "即時班次、交通消息同車站通告每次開啟直接向官方數據源查詢；路線／車站／車費索引喺檔案建立時嵌入，睇頁底「資料最後更新」。索引唔會自己更新，要用新版檔案先有新索引（空間版本會自動更新）。",
       "嶼巴冇即時到站時間：只睇到路線、車站、車費同服務時間，亦冇 🚌 標示。",
       "🚌 係按即時到站時間推算巴士去緊邊站，唔係 GPS，可能差一站；每部巴士只標一次。",
@@ -3604,6 +3625,7 @@ function renderAbout() {
   $app.innerHTML = `
     <h2>說明</h2>
     <p class="dim small">九巴、龍運、城巴、嶼巴，一個地方睇晒路線、班次同行程。</p>
+    <p class="small" style="font-weight:700;color:var(--accent)">${esc(APP_VERSION_LABEL)}</p>
     <div class="about">${sections.map(([title, points]) => `
       <h3>${esc(title)}</h3>
       <ul>${points.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`).join("")}
