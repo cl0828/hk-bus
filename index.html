@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -14,14 +14,19 @@
 <title>香港巴士路線及到站時間</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-:root{--bg:#101418;--surface:#1a2129;--surface2:#222c38;--text:#f4f6f8;--dim:#bccddd;--border:#354456;--accent:#ffb000;--on-accent:#1a1200;--red:#fca5a5}
+:root{color-scheme:dark;--bg:#101418;--surface:#1a2129;--surface2:#222c38;--text:#f4f6f8;--dim:#bccddd;--border:#354456;--accent:#ffb000;--on-accent:#1a1200;--red:#fca5a5;--warn-bg:#2e2400;--warn-border:#8d6e00;--warn-text:#ffd34d;--danger-bg:#2a1414;--ok-bg:#14301c;--tabbar-bg:#161e27;--weather-bg:#16222e;--weather-border:#2b4a6b}
+/* Light theme (v2.2): toggle sets data-theme on <html>, remembered in
+   localStorage hkbus-theme; default follows the phone. */
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){color-scheme:light;--bg:#f2f5f8;--surface:#ffffff;--surface2:#e8eef4;--text:#14202b;--dim:#3f556b;--border:#b9c9d8;--accent:#8a5a00;--on-accent:#ffffff;--red:#9b1c1c;--warn-bg:#fff4d6;--warn-border:#b97a00;--warn-text:#7a4d00;--danger-bg:#fde8e8;--ok-bg:#e2f2e6;--tabbar-bg:#ffffff;--weather-bg:#e8f1f8;--weather-border:#9db8cf}}
+:root[data-theme="light"]{color-scheme:light;--bg:#f2f5f8;--surface:#ffffff;--surface2:#e8eef4;--text:#14202b;--dim:#3f556b;--border:#b9c9d8;--accent:#8a5a00;--on-accent:#ffffff;--red:#9b1c1c;--warn-bg:#fff4d6;--warn-border:#b97a00;--warn-text:#7a4d00;--danger-bg:#fde8e8;--ok-bg:#e2f2e6;--tabbar-bg:#ffffff;--weather-bg:#e8f1f8;--weather-border:#9db8cf}
+:root[data-theme="dark"]{color-scheme:dark}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang HK","PingFang TC","Microsoft JhengHei",sans-serif;font-size:16px;line-height:1.45}
 body{padding-top:env(safe-area-inset-top)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
-#app{max-width:760px;margin:0 auto;padding:16px 18px calc(92px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
+#app{max-width:760px;margin:0 auto;padding:56px 18px calc(92px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
 h1{font-size:22px;margin:8px 0 4px}
 h2{font-size:19px;margin:24px 0 12px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 14px;line-height:1.65}
@@ -54,8 +59,8 @@ h2{font-size:19px;margin:24px 0 12px}
 .stopmain{flex:1;min-width:0}
 .pad-count{padding-right:6rem}.pad-none{padding-right:7.5rem}
 .tapblock{display:block;width:100%;text-align:left}
-.weather{border:1px solid #2b4a6b;background:#16222e;border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65}
-#tabbar{position:fixed;left:0;right:0;bottom:0;background:#161e27;border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1000}
+.weather{border:1px solid var(--weather-border);background:var(--weather-bg);border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65}
+#tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--tabbar-bg);border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1000}
 #tabbar button{flex:1;padding:13px 0 11px;font-size:17px;font-weight:700;color:var(--dim)}
 #tabbar button.on{color:var(--accent)}
 .map{height:260px;border-radius:12px;overflow:hidden;margin:8px 0;background:var(--surface)}
@@ -67,10 +72,10 @@ h2{font-size:19px;margin:24px 0 12px}
 select{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px;min-height:48px}
 .leg{border-left:3px solid var(--accent);padding:4px 0 4px 12px;margin:10px 0}
 .walkleg{border-left:3px dashed var(--dim);padding:4px 0 4px 12px;margin:10px 0;color:var(--dim)}
-.notice{border:1px solid #8d6e00;background:#2e2400;border-radius:10px;padding:10px 12px;margin:8px 0}
+.notice{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:10px;padding:10px 12px;margin:8px 0}
 .err{color:var(--red);font-weight:700}
 footer{color:var(--dim);font-size:12px;text-align:center;margin:auto 0 8px;padding-top:44px;line-height:1.8}
-.peak{border:1px solid #8d6e00;background:#2e2400;border-radius:12px;padding:14px 16px;margin:12px 0;font-weight:700;line-height:1.6}
+.peak{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:12px;padding:14px 16px;margin:12px 0;font-weight:700;line-height:1.6}
 img.preview{max-width:100%;border-radius:12px;margin:8px 0}
 .seg{display:grid;gap:6px;background:var(--surface);border-radius:10px;padding:6px;margin:14px 0}
 .seg3{grid-template-columns:1fr 1fr 1fr}.seg2{grid-template-columns:1fr 1fr}
@@ -83,7 +88,7 @@ img.preview{max-width:100%;border-radius:12px;margin:8px 0}
 .planhead .times{font-size:23px;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums}
 .planhead .fare{margin-left:auto;font-size:23px;font-weight:800;color:var(--accent);white-space:nowrap;font-variant-numeric:tabular-nums}
 .planhead .fare.unknown{font-size:17px}
-input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:16px;min-height:48px;color-scheme:dark}
+input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;font-size:16px;min-height:48px}
 .badge{display:inline-block;border-radius:6px;padding:1px 7px;font-size:12px;font-weight:800;vertical-align:2px;margin-left:6px}
 .badge.first{background:#14532d;color:#fff}.badge.last{background:#b3261e;color:#fff}
 .badge.suspended{background:#b3261e;color:#fff}.badge.relocated{background:#8d6e00;color:#fff}.badge.diversion{background:#8d6e00;color:#fff}
@@ -94,8 +99,8 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .pin.suspended{background:#e33;color:#fff}
 .pin.relocated{background:#fff;color:#111;border-style:dashed}
 .locdot{width:16px;height:16px;border-radius:50%;background:#2f7bff;border:3px solid #fff;box-shadow:0 0 0 6px rgba(47,123,255,.35)}
-.traffic{border:1px solid #7a2b2b;background:#2a1414;border-radius:10px;padding:10px 12px;margin:8px 0}
-.rain{border-radius:10px;background:#14301c;padding:10px 12px;margin:8px 0}
+.traffic{border:1px solid #7a2b2b;background:var(--danger-bg);border-radius:10px;padding:10px 12px;margin:8px 0}
+.rain{border-radius:10px;background:var(--ok-bg);padding:10px 12px;margin:8px 0}
 .about h3{color:var(--accent);font-size:16px;margin:28px 0 8px}
 .about ul{margin:4px 0;padding-left:20px}
 .about li{margin:8px 0;font-size:14px;line-height:1.7}
@@ -111,9 +116,17 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .farenote{flex:1;min-width:0;line-height:1.5;padding-top:2px}
 .etastatus{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:8px 0}
 .refreshbtn{color:var(--accent);font-weight:800;min-height:44px;padding:8px;white-space:nowrap}
+#themebtn{position:fixed;top:calc(8px + env(safe-area-inset-top));right:14px;z-index:1002;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:8px 14px;min-height:44px;font-weight:800;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.35)}
+#offlinebar{display:none;max-width:760px;margin:52px auto 0;padding:0 18px}
+#offlinebar .inner{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:12px;padding:12px 16px;line-height:1.6}
+.signalbar{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65;display:flex;gap:8px;align-items:flex-start}
+.signalbar button{flex:none;padding:4px 10px;font-weight:800;color:var(--dim)}
+footer button{color:var(--accent);font-weight:800;text-decoration:underline;text-underline-offset:2px;min-height:44px;padding:6px}
 </style>
 </head>
 <body>
+<button id="themebtn" type="button" aria-label="切換淺色／深色模式">☀️ 淺色模式</button>
+<div id="offlinebar" role="alert"><div class="inner"><strong>離線模式</strong> <span id="offlinetext">而家冇網絡，用緊已儲存嘅路線／車站資料，即時班次暫停更新，資料可能過時。網絡恢復後會自動重新整理。</span></div></div>
 <div id="app"></div>
 <button id="backtop" type="button" aria-label="回到頂部">↑ 回到頂部</button>
 <nav id="tabbar" aria-label="主選單">
@@ -144,7 +157,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.1";
+const APP_VERSION = "v2.2";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -217,6 +230,98 @@ const HK_HOLIDAYS = new Set([
 const PEAK_DEFINITION_TC = "星期一至五上午 7:30–9:30 及下午 5:30–7:30（香港時間，公眾假期除外）";
 const PEAK_ADVICE_TC = "行程可能需要額外時間，巴士可能較擠迫，建議提早出發／預留額外時間。";
 const WEEKDAY_TC = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"];
+
+// ---- v2.2 data-update cache ----
+// 更新資料 rebuilds the index in the browser from official operator
+// feeds and caches it in localStorage; on load a cached rebuild newer
+// than the embedded snapshot replaces it (embedded snapshot stays the
+// fallback). Shape/counts are validated before anything is applied.
+const DATA_CACHE_KEY = "hkbus-data-cache-v1";
+let dataSourceNote = "內置資料";
+function validDataShape(d) {
+  return d && Array.isArray(d.routes) && d.routes.length >= 1500
+    && Array.isArray(d.stops) && d.stops.length >= 6000
+    && Array.isArray(d.groups) && d.groups.length >= 2000
+    && Array.isArray(d.routeStops) && d.routeStops.length === d.routes.length
+    && Array.isArray(d.strings) && Array.isArray(d.cos) && Array.isArray(d.places);
+}
+try {
+  const cachedRaw = localStorage.getItem(DATA_CACHE_KEY);
+  if (cachedRaw) {
+    const cached = JSON.parse(cachedRaw);
+    if (validDataShape(cached) && cached.builtAt && DATA.builtAt && cached.builtAt > DATA.builtAt) {
+      for (const k of Object.keys(DATA)) delete DATA[k];
+      Object.assign(DATA, cached);
+      dataSourceNote = "已更新資料（本機快取）";
+    }
+  }
+} catch { /* corrupted/quota cache: embedded snapshot stays */ }
+
+// ---- theme (v2.2): default follows phone, toggle remembered ----
+let themeMode = "dark";
+try {
+  const v = localStorage.getItem("hkbus-theme");
+  themeMode = v === "light" || v === "dark" ? v
+    : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+} catch { themeMode = "dark"; }
+function applyTheme() {
+  document.documentElement.dataset.theme = themeMode;
+  const btn = document.getElementById("themebtn");
+  if (btn) {
+    btn.textContent = themeMode === "dark" ? "☀️ 淺色模式" : "🌙 深色模式";
+    btn.setAttribute("aria-label", themeMode === "dark" ? "切換至淺色模式" : "切換至深色模式");
+    btn.setAttribute("aria-pressed", String(themeMode === "light"));
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", themeMode === "light" ? "#f2f5f8" : "#101418");
+}
+document.getElementById("themebtn")?.addEventListener("click", () => {
+  themeMode = themeMode === "dark" ? "light" : "dark";
+  try { localStorage.setItem("hkbus-theme", themeMode); } catch {}
+  applyTheme();
+});
+applyTheme();
+
+// ---- offline mode (v2.2) ----
+// Embedded/cached index keeps search + planner working offline; live
+// ETAs stop and are labelled stale. Detection: online/offline events
+// + failed live fetches; recovery probe backs off 30s -> 60s -> 120s
+// and re-renders live data on success.
+let offlineMode = typeof navigator !== "undefined" && !navigator.onLine;
+let offlineBackoffMs = 30000;
+let offlineTimer = null;
+function setOfflineMode(on) {
+  const changed = offlineMode !== on;
+  offlineMode = on;
+  const bar = document.getElementById("offlinebar");
+  if (bar) bar.style.display = on ? "block" : "none";
+  const appEl = document.getElementById("app");
+  if (appEl) appEl.style.paddingTop = on ? "16px" : "";
+  const txt = document.getElementById("offlinetext");
+  if (txt && DATA.builtAt) {
+    const built = new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false });
+    txt.textContent = `而家冇網絡，用緊已儲存嘅路線／車站資料（資料更新於 ${built}），即時班次暫停更新，資料可能過時。網絡恢復後會自動重新整理。`;
+  }
+  if (changed && !on) { offlineBackoffMs = 30000; render(); loadWeather(); }
+}
+async function offlineProbe() {
+  try {
+    await fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc", 8000);
+    setOfflineMode(false);
+  } catch {
+    setOfflineMode(true);
+    clearTimeout(offlineTimer);
+    offlineTimer = setTimeout(offlineProbe, offlineBackoffMs);
+    offlineBackoffMs = Math.min(offlineBackoffMs * 2, 120000);
+  }
+}
+window.addEventListener("offline", () => {
+  setOfflineMode(true);
+  clearTimeout(offlineTimer);
+  offlineTimer = setTimeout(offlineProbe, offlineBackoffMs);
+});
+window.addEventListener("online", () => { clearTimeout(offlineTimer); offlineProbe(); });
+if (offlineMode) { setOfflineMode(true); offlineTimer = setTimeout(offlineProbe, 1000); }
 
 // ---- decode embedded index ----
 const STR = DATA.strings;
@@ -768,9 +873,32 @@ function computeBusMarks(bySeq, totalStops, nowMs) {
 
 // ---- weather / traffic (same sources + thresholds as the space) ----
 let weatherCache = null;
+// 天氣影響提示 (v2.2): HKO warnsum rainstorm / typhoon signals only.
+const HKO_SIGNAL_TC = {
+  WRAINA: "黃色暴雨警告信號", WRAINR: "紅色暴雨警告信號", WRAINB: "黑色暴雨警告信號",
+  TC1: "一號戒備信號", TC3: "三號強風信號",
+  TC8NE: "八號東北烈風或暴風信號", TC8NW: "八號西北烈風或暴風信號",
+  TC8SE: "八號東南烈風或暴風信號", TC8SW: "八號西南烈風或暴風信號",
+  TC9: "九號烈風或暴風風力增強信號", TC10: "十號颶風信號",
+};
+async function fetchWeatherSignalTc() {
+  try {
+    const raw = await fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=tc", 10000);
+    const names = [];
+    for (const v of Object.values(raw || {})) {
+      const name = HKO_SIGNAL_TC[v?.code];
+      if (name && !names.includes(name)) names.push(name);
+    }
+    names.sort((a, b) => Number(!b.includes("暴雨")) - Number(!a.includes("暴雨")));
+    return names.join("、");
+  } catch { return ""; }
+}
 async function fetchWeather() {
   if (weatherCache && Date.now() - weatherCache.at < 5 * 60000) return weatherCache.data;
-  const raw = await fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc", 15000);
+  const [raw, signalTc] = await Promise.all([
+    fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc", 15000),
+    fetchWeatherSignalTc(),
+  ]);
   const rainData = raw.rainfall?.data || [];
   let maxRain = 0; const wet = [];
   for (const d of rainData) { const mx = d.max ?? 0; if (mx > maxRain) maxRain = mx; if (mx > 0) wet.push(d.place); }
@@ -778,7 +906,7 @@ async function fetchWeather() {
   const raining = maxRain >= 2 || wet.length >= 3 || warningTc.includes("暴雨");
   const temp = (raw.temperature?.data || []).find((d) => d.place === "香港天文台") || (raw.temperature?.data || [])[0];
   const data = {
-    tempC: temp ? temp.value : null, raining, warningTc,
+    tempC: temp ? temp.value : null, raining, warningTc, signalTc,
     rainSummaryTc: raining
       ? `過去一小時錄得雨量（最高 ${maxRain} 毫米）${wet.length ? `：${wet.slice(0, 4).join("、")}等地區` : ""}`
       : maxRain > 0
@@ -792,13 +920,26 @@ let weatherHtml = "";
 async function loadWeather() {
   try {
     const w = await fetchWeather();
-    weatherHtml = `<div class="weather"><span class="accent bold">香港天文台</span> ${w.tempC != null ? `${w.tempC}°C` : ""} · ${esc(w.rainSummaryTc)}${w.warningTc ? `<div class="small" style="margin-top:4px">${esc(w.warningTc)}</div>` : ""}${w.raining ? `<div class="dim small" style="margin-top:4px">落雨時行程規劃會優先建議直達或同站轉乘，避免步行轉乘淋雨。</div>` : ""}</div>`;
+    let dismissed = null;
+    try { dismissed = sessionStorage.getItem("hkbus-signal-dismissed"); } catch {}
+    const signalHtml = w.signalTc && dismissed !== w.signalTc
+      ? `<div class="signalbar" role="alert"><p style="margin:0;flex:1">⚠️ <strong>天文台現正發出${esc(w.signalTc)}</strong> — 巴士服務可能受影響（改道、班次疏落或暫停），請預留額外時間，並留意營辦商公布。</p><button type="button" id="signaldismiss" aria-label="關閉天氣提示">✕</button></div>`
+      : "";
+    weatherHtml = signalHtml + `<div class="weather"><span class="accent bold">香港天文台</span> ${w.tempC != null ? `${w.tempC}°C` : ""} · ${esc(w.rainSummaryTc)}${w.warningTc ? `<div class="small" style="margin-top:4px">${esc(w.warningTc)}</div>` : ""}${w.raining ? `<div class="dim small" style="margin-top:4px">落雨時行程規劃會優先建議直達或同站轉乘，避免步行轉乘淋雨。</div>` : ""}</div>`;
   } catch { weatherHtml = ""; }
   // Update the weather strip in place only: a full re-render here would
   // destroy the search input (and any Chinese composition in progress)
   // if the weather lands while the user is already typing.
   const zone = document.getElementById("weatherzone");
-  if (zone) zone.innerHTML = weatherHtml;
+  if (zone) {
+    zone.innerHTML = weatherHtml;
+    document.getElementById("signaldismiss")?.addEventListener("click", () => {
+      try { sessionStorage.setItem("hkbus-signal-dismissed", weatherCache?.data?.signalTc || ""); } catch {}
+      weatherHtml = weatherHtml.replace(/<div class="signalbar"[\s\S]*?<\/div>/, "");
+      const z = document.getElementById("weatherzone");
+      if (z) z.innerHTML = weatherHtml;
+    });
+  }
   else if (tab === "routes" && view.name === "home") renderRoutes(true);
 }
 let trafficCache = null;
@@ -1808,8 +1949,225 @@ const openRoute = (routeIdx, seq, backLabel, replace) => navigate({ name: "route
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
 function footerHtml() {
   const built = DATA.builtAt ? new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false }) : "";
-  return `<footer>資料最後更新：${esc(built)}<br>${esc(APP_VERSION_LABEL)}</footer>`;
+  return `<footer>資料最後更新：${esc(built)}（${esc(dataSourceNote)}）<br>${esc(APP_VERSION_LABEL)} · <button type="button" id="dataupdatebtn" aria-label="更新巴士資料">更新資料</button><span id="dataupdatestatus" role="status"></span></footer>`;
 }
+
+// ---- 更新資料 (v2.2): rebuild the index in the browser ----
+// Hybrid: the embedded snapshot is the fallback; 更新資料 fetches the
+// official operator feeds that allow browser access (KMB bulk route /
+// stop / route-stop, NLB route + stop lists, Citybus route-stop per
+// known direction — all CORS *), merges fresh routes/stops/sequences
+// over the snapshot (fares, service patterns and headway bands come
+// from the snapshot because the TD fare/headway files do not allow
+// browser reads), validates counts, caches the result in
+// localStorage and reloads. Any failure keeps the current data and
+// says so. Code changes still need a new index.html.
+let dataUpdating = false;
+async function rebuildDataFromOfficial(onProgress) {
+  const base = JSON.parse(JSON.stringify(DATA));
+  const strings = base.strings;
+  const stringIdx = new Map(strings.map((x, i) => [x, i]));
+  const S = (x) => {
+    const v = String(x ?? "");
+    if (!stringIdx.has(v)) { stringIdx.set(v, strings.length); strings.push(v); }
+    return stringIdx.get(v);
+  };
+  const cos = base.cos;
+  const stops = base.stops;
+  const stopIdxByKey = new Map(stops.map((st, i) => [`${cos[st[0]]}|${st[1]}`, i]));
+  const newStopIdxs = [];
+  const ensureStop = (co, stopId, nameTc, nameEn, lat, lng) => {
+    const key = `${co}|${stopId}`;
+    const existing = stopIdxByKey.get(key);
+    if (existing != null) {
+      const st = stops[existing];
+      if (nameTc) st[2] = S(cleanName(nameTc));
+      if (nameEn) st[3] = S(cleanName(nameEn));
+      if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0) { st[4] = Math.round(lat * 1e6) / 1e6; st[5] = Math.round(lng * 1e6) / 1e6; }
+      return existing;
+    }
+    const idx = stops.length;
+    stops.push([cos.indexOf(co), String(stopId), S(cleanName(nameTc)), S(cleanName(nameEn)),
+      Math.round((lat || 0) * 1e6) / 1e6, Math.round((lng || 0) * 1e6) / 1e6]);
+    stopIdxByKey.set(key, idx);
+    newStopIdxs.push(idx);
+    return idx;
+  };
+  const routes = base.routes;
+  const routeStops = base.routeStops;
+  const nlbFares = base.nlbFares || {};
+  const routeBySrcDir = new Map(routes.map((r, i) => [`${r[14]}|${r[3]}|${r[4]}|${r[5]}`, i]));
+  const routeByKey = new Map(routes.map((r, i) => [r[0], i]));
+  let addedRoutes = 0, updatedSeqs = 0;
+
+  onProgress("下載九巴／龍運路線、車站資料中…");
+  const [kmbRoutesRaw, kmbStopsRaw, kmbRouteStopsRaw, nlbRaw] = await Promise.all([
+    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/route", 60000),
+    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/stop", 60000),
+    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000),
+    fetchJson("https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list", 30000),
+  ]);
+  const kmbRoutes = kmbRoutesRaw?.data || [];
+  const kmbStops = kmbStopsRaw?.data || [];
+  const kmbRouteStops = kmbRouteStopsRaw?.data || [];
+  const nlbRoutes = nlbRaw?.routes || [];
+  if (kmbRoutes.length < 1000 || kmbStops.length < 4000 || kmbRouteStops.length < 20000 || nlbRoutes.length < 30) {
+    throw new Error("official feed incomplete");
+  }
+  for (const st of kmbStops) ensureStop("KMB", st.stop, st.name_tc, st.name_en, parseFloat(st.lat), parseFloat(st.long));
+  const kmbSeq = new Map();
+  for (const rs of kmbRouteStops) {
+    const k = `${rs.route}|${rs.bound}|${rs.service_type}`;
+    if (!kmbSeq.has(k)) kmbSeq.set(k, []);
+    kmbSeq.get(k).push([parseInt(rs.seq, 10) || 0, rs.stop]);
+  }
+  for (const e of kmbRoutes) {
+    const dirKey = `kmb|${e.route}|${e.bound}|${e.service_type}`;
+    let ri = routeBySrcDir.get(dirKey);
+    if (ri == null) {
+      ri = routes.length;
+      routes.push([`KMB|${e.route}|${e.bound}|${e.service_type}`, "KMB", "KMB", e.route, e.bound,
+        parseInt(e.service_type, 10) || 1, cleanName(e.orig_tc), cleanName(e.orig_en),
+        cleanName(e.dest_tc), cleanName(e.dest_en), null, null, null, "", "kmb", null, null, ""]);
+      routeStops.push([]);
+      routeBySrcDir.set(dirKey, ri);
+      addedRoutes++;
+    } else {
+      routes[ri][6] = cleanName(e.orig_tc) || routes[ri][6];
+      routes[ri][7] = cleanName(e.orig_en) || routes[ri][7];
+      routes[ri][8] = cleanName(e.dest_tc) || routes[ri][8];
+      routes[ri][9] = cleanName(e.dest_en) || routes[ri][9];
+    }
+    const seq = (kmbSeq.get(`${e.route}|${e.bound}|${e.service_type}`) || [])
+      .sort((a, b) => a[0] - b[0])
+      .map(([, stopId]) => stopIdxByKey.get(`KMB|${stopId}`))
+      .filter((x) => x != null);
+    if (seq.length >= 2) { routeStops[ri] = seq; updatedSeqs++; }
+  }
+
+  onProgress("下載嶼巴路線、車站資料中…");
+  await mapLimit(nlbRoutes, 12, async (r) => {
+    const raw = await fetchJson(`https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=list&routeId=${r.routeId}`, 30000);
+    const list = raw?.stops || [];
+    if (list.length < 2) return;
+    const key = `NLB|${r.routeNo}|R${r.routeId}|1`;
+    let ri = routeByKey.get(key);
+    const seq = list.map((st) => ensureStop("NLB", String(st.stopId), st.stopName_c, st.stopName_e,
+      parseFloat(st.latitude), parseFloat(st.longitude)));
+    const fares = list.map((st) => { const f = parseFloat(st.fare); return Number.isFinite(f) && f > 0 ? f : null; });
+    if (ri == null) {
+      ri = routes.length;
+      const nameParts = String(r.routeName_c || "").split(">").map((x) => x.trim());
+      const namePartsEn = String(r.routeName_e || "").split(">").map((x) => x.trim());
+      routes.push([key, "NLB", "NLB", r.routeNo, "O", 1,
+        nameParts[0] || "", namePartsEn[0] || "", nameParts[1] || "", namePartsEn[1] || "",
+        fares[0], parseFloat(list[0]?.fareHoliday) || null, null, "", "nlb", null, null, ""]);
+      routeStops.push([]);
+      routeByKey.set(key, ri);
+      addedRoutes++;
+    }
+    routeStops[ri] = seq;
+    nlbFares[ri] = fares;
+    updatedSeqs++;
+  });
+
+  onProgress("更新城巴站序中…");
+  const ctbIdxs = routes.map((r, i) => (r[14] === "ctb" ? i : -1)).filter((i) => i >= 0);
+  const ctbNewStopIds = new Set();
+  const ctbSeqs = new Map();
+  await mapLimit(ctbIdxs, 12, async (ri) => {
+    const r = routes[ri];
+    try {
+      const raw = await fetchJson(
+        `https://rt.data.gov.hk/v2/transport/citybus/route-stop/CTB/${encodeURIComponent(r[3])}/${r[4] === "I" ? "inbound" : "outbound"}`,
+        20000,
+      );
+      const list = (raw?.data || []).slice().sort((a, b) => a.seq - b.seq);
+      if (list.length < 2) return;
+      ctbSeqs.set(ri, list.map((x) => String(x.stop)));
+      for (const x of list) if (!stopIdxByKey.has(`CTB|${x.stop}`)) ctbNewStopIds.add(String(x.stop));
+    } catch { /* keep snapshot sequence for this direction */ }
+  });
+  if (ctbSeqs.size < ctbIdxs.length * 0.8) throw new Error("citybus feed incomplete");
+  await mapLimit([...ctbNewStopIds], 12, async (stopId) => {
+    try {
+      const raw = await fetchJson(`https://rt.data.gov.hk/v2/transport/citybus/stop/${stopId}`, 15000);
+      const d = raw?.data;
+      if (d) ensureStop("CTB", stopId, d.name_tc, d.name_en, parseFloat(d.lat), parseFloat(d.long));
+    } catch { /* sequence filter below drops unknown stops */ }
+  });
+  for (const [ri, ids] of ctbSeqs) {
+    const seq = ids.map((id) => stopIdxByKey.get(`CTB|${id}`)).filter((x) => x != null);
+    if (seq.length >= 2 && seq.length >= ids.length - 1) { routeStops[ri] = seq; updatedSeqs++; }
+  }
+
+  // New stops join a same-name group within 80 m, else their own group.
+  const groups = base.groups;
+  const groupByName = new Map();
+  groups.forEach((g, gi) => {
+    const k = flat(strings[g[0]]);
+    if (!groupByName.has(k)) groupByName.set(k, []);
+    groupByName.get(k).push(gi);
+  });
+  for (const si of newStopIdxs) {
+    const st = stops[si];
+    const candidates = groupByName.get(flat(strings[st[2]])) || [];
+    let joined = false;
+    for (const gi of candidates) {
+      const g = groups[gi];
+      if (haversineM(st[4], st[5], g[5], g[6]) <= 80) {
+        g[4].push(si);
+        const cosSet = new Set(g[3].split("+"));
+        cosSet.add(cos[st[0]]);
+        g[3] = [...cosSet].join("+");
+        joined = true;
+        break;
+      }
+    }
+    if (!joined) {
+      groups.push([st[2], st[3], -1, cos[st[0]], [si], st[4], st[5]]);
+      const k = flat(strings[st[2]]);
+      if (!groupByName.has(k)) groupByName.set(k, []);
+      groupByName.get(k).push(groups.length - 1);
+    }
+  }
+
+  const withSeq = routeStops.filter((x) => x && x.length >= 2).length;
+  const next = {
+    builtAt: new Date().toISOString(),
+    fareSnapshotDate: base.fareSnapshotDate,
+    cos, strings, masks: base.masks, stops, routes, routeStops,
+    nlbFares, groups, places: base.places,
+  };
+  if (!validDataShape(next) || withSeq < routes.length * 0.95) throw new Error("rebuilt index failed validation");
+  return { data: next, addedRoutes, updatedSeqs, routeCount: routes.length, stopCount: stops.length };
+}
+
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest || !e.target.closest("#dataupdatebtn") || dataUpdating) return;
+  dataUpdating = true;
+  const btn = document.getElementById("dataupdatebtn");
+  const status = document.getElementById("dataupdatestatus");
+  const say = (t) => { const el = document.getElementById("dataupdatestatus"); if (el) el.textContent = t; };
+  if (btn) { btn.disabled = true; btn.textContent = "更新中…"; }
+  try {
+    const result = await rebuildDataFromOfficial((t) => say(` ${t}`));
+    try {
+      localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(result.data));
+    } catch {
+      say(" 更新完成但未能儲存快取（儲存空間不足），已保留現有資料。");
+      return;
+    }
+    say(` 更新完成：${result.routeCount} 個路線方向、${result.stopCount} 個車站，重新載入中…`);
+    setTimeout(() => location.reload(), 600);
+  } catch {
+    say(" 更新失敗（網絡或官方數據源問題），已保留現有資料，稍後再試。");
+  } finally {
+    dataUpdating = false;
+    const b = document.getElementById("dataupdatebtn");
+    if (b) { b.disabled = false; b.textContent = "更新資料"; }
+  }
+});
 
 // ---- search: groups / places / routes (typo-tolerant, totals) ----
 function withinOneEdit(a, b) {
@@ -3802,6 +4160,20 @@ function walkSummary(leg) {
   if (leg.walkBasis !== "routed") facts.push("估算");
   return facts.join(" · ");
 }
+// 轉車時間提示 (v2.2): buffer minutes per transfer (alight + walk ->
+// next departure); under 3 minutes flagged tight. Same as space.
+function transferBuffers(opt) {
+  const out = [];
+  let prevArr = null, walkMin = 0;
+  for (const leg of opt.legs) {
+    if (leg.kind === "walk" && leg.walkKind === "transfer") walkMin += leg.walkMin || 0;
+    if (leg.kind !== "bus") continue;
+    if (prevArr != null) out.push(Math.max(0, Math.round((leg.dep.getTime() - prevArr) / 60000) - walkMin));
+    prevArr = leg.arr.getTime();
+    walkMin = 0;
+  }
+  return out;
+}
 function planCardHtml(opt, index, shown) {
   const busLegs = opt.legs.filter((l) => l.kind === "bus");
   const walkLegs = opt.legs.filter((l) => l.kind === "walk" && l.walkKind === "transfer");
@@ -3837,11 +4209,16 @@ function planCardHtml(opt, index, shown) {
   else if (opt.noticeWarnings.length) tags.push(`<span class="tag amber">⚠️ 車站通告</span>`);
   if (opt.late) tags.push(`<span class="tag red">未能準時到達</span>`);
   if (opt.rainWalk) tags.push(`<span class="tag green">落雨需步行轉乘</span>`);
+  const buffers = transferBuffers(opt);
+  const tightBuffer = buffers.find((b) => b != null && b < 3);
+  if (tightBuffer != null) tags.push(`<span class="tag amber">⚠️ 轉車時間緊迫 · 緩衝約 ${tightBuffer} 分鐘</span>`);
   const firstLeg = busLegs[0], lastLeg = busLegs[busLegs.length - 1];
   const transferLine = opt.transfers > 0 ? busLegs.slice(0, -1).map((l, i) => {
     const next = busLegs[i + 1];
     const label = opt.transfers >= 2 ? `第${["一", "二"][i] || i + 1}次轉車` : "轉車";
-    return next && next.boardTc !== l.alightTc ? `${label}：${l.alightTc} → ${next.boardTc}` : `${label}：${l.alightTc}`;
+    const buf = buffers[i];
+    const bufText = buf != null ? `（緩衝約 ${buf} 分鐘${buf < 3 ? "，時間緊迫" : ""}）` : "";
+    return (next && next.boardTc !== l.alightTc ? `${label}：${l.alightTc} → ${next.boardTc}` : `${label}：${l.alightTc}`) + bufText;
   }).join(" · ") : "";
   return `<div class="card" data-plan-card="${index}">
     <div aria-label="方案特點">${tags.join("")}</div>
@@ -3966,6 +4343,10 @@ function renderAbout() {
       "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇會保留。",
       "影相搵站：喺「車站」頁影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
       "站名同路線編號都可以點按跳過去；地圖圖釘點按睇站名。",
+      "右上角可切換淺色／深色模式，選擇會記住；未揀過就跟電話設定。",
+      "行程結果會顯示轉車緩衝時間（落車連步行之後，距離下一班車開出仲有幾多分鐘）；少過 3 分鐘會標明「轉車時間緊迫」。",
+      "天文台發出暴雨或熱帶氣旋警告信號時，頁頂會顯示天氣影響提示，可按 ✕ 關閉；信號解除後自動消失。",
+      "冇網絡時會自動進入離線模式：路線／車站搜尋同行程規劃用已儲存資料，即時班次暫停更新並標明資料可能過時；網絡恢復後自動重新整理。",
     ]],
     ["車費", [
       "車費旁邊有「成人／小童／長者 ▾」掣（路線、車站同行程結果入面），點按更改，所有車費包括分段收費同「最平」排名跟住變，選擇會記住。",
@@ -3982,7 +4363,7 @@ function renderAbout() {
       "車站暫停／遷移通告以運輸署交通通告為準；巴士公司自己公佈嘅安排可能冇顯示，冇警告唔代表車站一定正常。",
       "特別日子路線（賽馬日、清明節／重陽節、活動散場）以營辦商公布為準；觀光／特別服務行程規劃唔會建議搭。",
       "公眾假期列到 2027 年；步行路線按行人網絡估算，未必反映臨時封路。",
-      "路線／車站／車費索引喺檔案建立時嵌入，唔會自己更新，要用新版檔案先有新索引（空間版本會自動更新）。",
+      "頁底「更新資料」會向官方數據源下載最新路線／車站／站序並儲存在電話，唔使換檔案；更新失敗會保留現有資料。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
       `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}）；唔同即係其中一個未更新。`,
     ]],
   ];
