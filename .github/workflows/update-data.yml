@@ -1,0 +1,41 @@
+name: Update bus data
+
+# Daily 03:00 Hong Kong time (19:00 UTC) + manual Run workflow button.
+# Fetches official KMB / Citybus / NLB open data server-side and commits
+# data.json; the website's 更新資料 button reads it same-origin.
+# Public data only — no secrets needed; the built-in GITHUB_TOKEN is
+# used only to commit data.json back to this repo.
+on:
+  schedule:
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-bus-data
+  cancel-in-progress: false
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Build data.json from official feeds
+        run: node scripts/build-data.mjs
+      - name: Commit data.json if changed
+        run: |
+          if git diff --quiet -- data.json && git ls-files --error-unmatch data.json >/dev/null 2>&1; then
+            echo "data.json unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.json
+          git commit -m "Update bus data ($(TZ=Asia/Hong_Kong date '+%Y-%m-%d %H:%M HKT'))"
+          git push
