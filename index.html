@@ -26,7 +26,7 @@ body{padding-top:env(safe-area-inset-top)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
-#app{max-width:760px;margin:0 auto;padding:56px 18px calc(92px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
+#app{max-width:760px;margin:0 auto;padding:56px 18px calc(112px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
 h1{font-size:22px;margin:8px 0 4px}
 h2{font-size:19px;margin:24px 0 12px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 14px;line-height:1.65}
@@ -60,7 +60,7 @@ h2{font-size:19px;margin:24px 0 12px}
 .pad-count{padding-right:6rem}.pad-none{padding-right:7.5rem}
 .tapblock{display:block;width:100%;text-align:left}
 .weather{border:1px solid var(--weather-border);background:var(--weather-bg);border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65}
-#tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--tabbar-bg);border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1000}
+#tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--tabbar-bg);border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1300}
 #tabbar button{flex:1;padding:13px 0 11px;font-size:17px;font-weight:700;color:var(--dim)}
 #tabbar button.on{color:var(--accent)}
 .map{height:260px;border-radius:12px;overflow:hidden;margin:8px 0;background:var(--surface)}
@@ -106,7 +106,7 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .about li{margin:8px 0;font-size:14px;line-height:1.7}
 .deps{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px;line-height:1.6;margin-top:4px}
 .deps .gap{margin-left:8px}
-#backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1001;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
+#backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1260;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
 .farechipwrap{position:relative;z-index:1100;display:inline-flex;flex:none;vertical-align:middle}
 .farechip{border:1px solid var(--accent);border-radius:999px;padding:8px 14px;min-height:44px;font-size:14px;font-weight:800;color:var(--accent);white-space:nowrap}
 .faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:1200;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
@@ -135,7 +135,7 @@ footer button{color:var(--accent);font-weight:800;text-decoration:underline;text
 .modal .cancel{border:1px solid var(--border)}
 .modal .remove{background:#b3261e;color:#fff}
 .modal .wide{width:100%;margin-top:16px;background:var(--accent);color:var(--on-accent)}
-.comparebar{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));z-index:1001;padding:0 16px}
+.comparebar{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));z-index:1250;padding:0 16px}
 .comparebar .inner{max-width:760px;margin:0 auto;display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:8px 14px;box-shadow:0 4px 20px rgba(0,0,0,.45)}
 .comparebar .go{flex:1;background:var(--accent);color:var(--on-accent);font-weight:800;border-radius:10px;padding:12px;min-height:48px}
 .comparebar .go:disabled{opacity:.5}
@@ -178,8 +178,8 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.6";
-const APP_VERSION_DATE = "2026-12-13";
+const APP_VERSION = "v2.7";
+const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
 
@@ -361,6 +361,9 @@ const ROUTES = DATA.routes.map((r, i) => ({
   stopIdxs: DATA.routeStops[i] || [],
   nlbFares: DATA.nlbFares[i] || null,
 }));
+// Midnight-wrap normalization (v2.7, identical to the space server):
+// after-midnight tails belong to the previous service day.
+for (const r of ROUTES) r.services = normalizeServices(r.services, r.bands);
 // Dated fare snapshot (v1.8, identical to the space server):
 // full 車費不詳 audit 2026-12-13 against official operator / TD
 // publications; verified fares fill only null-fare directions.
@@ -417,6 +420,10 @@ const SPECIAL_SNAPSHOTS = {
   "KMB|918": snap(37.0, "居民巴士，住戶票價不同"),
   "KMB|945|O": snap(27.5, "居民巴士，住戶票價不同"),
   "KMB|945|I": snap(25.5, "居民巴士，住戶票價不同"),
+  // 87K after-midnight specials (official KMB timetable verified
+  // 2026-12-13: regular 每日 05:30–00:00, specials 00:15/00:30/
+  // 00:45/01:05). Note only, identical to the space server.
+  "KMB|87K": snap(null, "特別班次：00:15、00:30、00:45、01:05（總站開出）"),
 };
 function specialSnapshot(r) {
   const route = String(r.route).toUpperCase();
@@ -625,28 +632,102 @@ function serviceDaysLabel(days) {
   }
   return `星期${parts.join("、")}${days.includes(6) ? "及公眾假期" : ""}`;
 }
+// Midnight-wrap normalization (Crystal, v2.7 — 87K showed 每日
+// 00:15–00:00 and labelled a 00:20 bus 頭班車）. Identical logic to
+// the space server (normalizeServices in server/src/actions.ts):
+// a separated after-midnight tail interval belongs to the previous
+// service day (specialLast), overnight-only routes rotate to
+// 23:50–05:10 style spans, everything else unchanged. Audit
+// 2026-12-14: 24 of 2,104 directions change.
+function normalizeServices(services, bands) {
+  const intervalsOn = (d) => {
+    const iv = bands.filter((b) => b.days[d] === "1").map((b) => [b.start, b.end]).sort((a, b) => a[0] - b[0]);
+    const out = [];
+    for (const [st, e] of iv) {
+      const lastIv = out[out.length - 1];
+      if (lastIv && st - lastIv[1] <= 45) lastIv[1] = Math.max(lastIv[1], e);
+      else out.push([st, e]);
+    }
+    return out;
+  };
+  const earlyTail = (iv) => {
+    const list = iv.filter(([st, e]) => st < 240 && e <= 360);
+    return list.length ? [list[0][0], Math.max(...list.map((x) => x[1]))] : null;
+  };
+  const mainOf = (iv) => iv.find(([st, e]) => st >= 240 && st <= 1200 && e >= 1200) || null;
+  const perDay = [];
+  for (let d = 0; d < 7; d++) {
+    const entries = services.filter((x) => x.days[d] === "1");
+    if (!entries.length) { perDay.push(null); continue; }
+    let first = Math.min(...entries.map((x) => x.first));
+    let last = Math.max(...entries.map((x) => x.last));
+    let specialLast;
+    const iv = intervalsOn(d);
+    const main = mainOf(iv);
+    const early = earlyTail(iv);
+    if (main && early && early[1] <= main[0] - 60) {
+      const cand = entries.map((x) => x.first).filter((f) => f >= 240);
+      first = cand.length ? Math.min(...cand) : main[0];
+      last = Math.max(main[1], last >= 1200 ? last : 0);
+    }
+    if (iv.some(([st, e]) => e >= 1200 && st <= 1200)) {
+      const niv = intervalsOn((d + 1) % 7);
+      const nmain = mainOf(niv);
+      const nearly = earlyTail(niv);
+      if (nearly && nmain && nearly[1] <= nmain[0] - 60) {
+        const sp = 1440 + nearly[1];
+        if (sp > last) specialLast = sp;
+      }
+    }
+    if (!main) {
+      const late = iv.find(([st]) => st >= 1320);
+      const earlyEnds = iv.filter(([st, e]) => st < 360 && e <= 720).map((x) => x[1]);
+      if (late && earlyEnds.length) {
+        first = late[0];
+        last = 1440 + Math.max(Math.max(...earlyEnds), late[1] - 1440);
+        specialLast = undefined;
+      }
+    }
+    perDay.push(specialLast != null ? { first, last, specialLast } : { first, last });
+  }
+  const groups = new Map();
+  perDay.forEach((x, d) => {
+    if (!x) return;
+    const key = `${x.first}|${x.last}|${x.specialLast ?? ""}`;
+    const g = groups.get(key);
+    if (g) g.days.push(d); else groups.set(key, { days: [d], ...x });
+  });
+  return [...groups.values()].map((g) => ({
+    days: Array.from({ length: 7 }, (_, d) => (g.days.includes(d) ? "1" : "0")).join(""),
+    first: g.first, last: g.last,
+    ...(g.specialLast != null ? { specialLast: g.specialLast } : {}),
+  }));
+}
 function serviceHoursSummary(services) {
   const perDay = Array.from({ length: 7 }, () => null);
   for (const s of services) {
     for (let d = 0; d < 7; d++) {
       if (s.days[d] !== "1") continue;
       const cur = perDay[d];
-      perDay[d] = cur
-        ? { first: Math.min(cur.first, s.first), last: Math.max(cur.last, s.last) }
-        : { first: s.first, last: s.last };
+      if (!cur) perDay[d] = { first: s.first, last: s.last, specialLast: s.specialLast };
+      else {
+        cur.first = Math.min(cur.first, s.first);
+        cur.last = Math.max(cur.last, s.last);
+        if (s.specialLast != null) cur.specialLast = Math.max(cur.specialLast ?? 0, s.specialLast);
+      }
     }
   }
   if (perDay.every((x) => x == null)) return "暫無班次資料（特別日子服務以營辦商公布為準）";
   const groups = new Map();
   perDay.forEach((x, d) => {
     if (!x) return;
-    const key = `${x.first}-${x.last}`;
+    const key = `${x.first}-${x.last}-${x.specialLast ?? ""}`;
     const g = groups.get(key);
     if (g) g.days.push(d);
-    else groups.set(key, { days: [d], first: x.first, last: x.last });
+    else groups.set(key, { days: [d], first: x.first, last: x.last, specialLast: x.specialLast });
   });
   const parts = [...groups.values()].map(
-    (g) => `${serviceDaysLabel(g.days)} ${fmtMin(g.first)}${g.last !== g.first ? `–${fmtMin(g.last)}` : ""}`,
+    (g) => `${serviceDaysLabel(g.days)} ${fmtMin(g.first)}${g.last !== g.first ? `–${fmtMin(g.last)}` : ""}${g.specialLast != null && g.specialLast > g.last ? `（特別班次至 ${fmtMin(g.specialLast)}）` : ""}`,
   );
   if (!perDay[6]) parts.push("公眾假期不設服務");
   return parts.join(" · ");
@@ -658,11 +739,11 @@ function serviceLabel(r) {
   const todays = serviceOn(r, now.serviceDay);
   if (!todays.length) {
     const yDay = HK_HOLIDAYS.has(now.ymd) ? 6 : (now.weekdayMon0 + 6) % 7;
-    const ySvc = r.services.filter((s) => s.days[yDay] === "1" && s.last > 1440 && now.minutes + 1440 <= s.last);
+    const ySvc = r.services.filter((s) => s.days[yDay] === "1" && (s.specialLast ?? s.last) > 1440 && now.minutes + 1440 <= (s.specialLast ?? s.last));
     return ySvc.length ? "暫無班次資料" : "今日不設服務";
   }
   const first = Math.min(...todays.map((s) => s.first));
-  const last = Math.max(...todays.map((s) => s.last));
+  const last = Math.max(...todays.map((s) => s.specialLast ?? s.last));
   if (now.minutes < first - 30) return "稍後開出";
   if (now.minutes > last + 30 && last <= 1440) return "尾班車已過";
   return "暫無班次資料";
@@ -678,8 +759,10 @@ function firstLastForEta(r, seq, etaMs) {
     const p = hktParts(new Date(etaMs + dayOffset * 86400000));
     const midnight = hktMidnight(p.ymd).getTime();
     for (const svc of serviceOn(r, p.serviceDay)) {
+      if (svc.first < 240 && svc.last >= 1200 && svc.specialLast == null) continue;
       if (Math.abs(etaMs - (midnight + (svc.first + offsetMin) * 60000)) <= tolMs) isFirst = true;
-      if (Math.abs(etaMs - (midnight + (svc.last + offsetMin) * 60000)) <= tolMs) isLast = true;
+      const effLast = svc.specialLast ?? svc.last;
+      if (Math.abs(etaMs - (midnight + (effLast + offsetMin) * 60000)) <= tolMs) isLast = true;
     }
   }
   return { isFirst, isLast };
@@ -2590,7 +2673,7 @@ function bindGroupCards(root, backLabel) {
 function routeCardHtml(r) {
   const todays = serviceOn(r, hktNow().serviceDay);
   const svcSet = todays.length ? todays : r.services;
-  const svc = svcSet.length ? `首班 ${fmtMin(Math.min(...svcSet.map((x) => x.first)))} · 尾班 ${fmtMin(Math.max(...svcSet.map((x) => x.last)))}` : "";
+  const svc = svcSet.length ? `首班 ${fmtMin(Math.min(...svcSet.map((x) => x.first)))} · 尾班 ${fmtMin(Math.max(...svcSet.map((x) => x.specialLast ?? x.last)))}` : "";
   return `<div class="card"><button class="tapblock" data-route="${r.idx}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}">
     <span class="kindbadge">路線</span><span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
@@ -4399,6 +4482,7 @@ function renderPlan() {
   }));
   bindFareChips();
   bindPlanCards();
+  syncBackTop();
 }
 async function runPlan() {
   planError = "";
@@ -4610,6 +4694,7 @@ function planResultsHtml() {
     ${planCompareHtml(shown)}
     ${shown.map((o, i) => planCardHtml(o, i, shown)).join("")}
     ${compareIds.length && !compareOpen ? `<div class="comparebar"><div class="inner"><button class="go" id="comparego" ${compareIds.length < 2 ? "disabled" : ""} aria-label="比較已揀方案（${compareIds.length}/2）">比較 (${compareIds.length}/2)${compareIds.length < 2 ? " · 揀多一個" : ""}</button><button class="dim bold" id="compareclear" aria-label="清除比較選擇">清除</button></div></div>` : ""}
+    ${compareIds.length && !compareOpen ? `<div style="height:96px" aria-hidden="true"></div>` : ""}
     ${planResult.noServiceCount > 0 ? `<p class="dim small">另有 ${planResult.noServiceCount} 個方案因當日無服務、已過尾班車或資料不足而未有列出。</p>` : ""}
     <p class="dim small">車費按上落車站分段收費計（冇分段資料嘅程數標明「全程估算」）。行車時間按運輸署資料估算，「即時班次」出發時間來自即時數據。</p>`;
 }
@@ -4713,6 +4798,7 @@ function renderAbout() {
       "附近車站：喺「搜尋」頁撳「📍 附近車站」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
       "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色。",
       "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
+      "服務時間：午夜後嘅特別班次會計入前一日服務，寫成「05:30–00:00（特別班次至 01:05）」咁；頭班車／尾班車標籤按真正首尾班次，特別班次開出之後先係尾班車。",
       "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇同我的常用會保留。",
       "影相搵站：喺「搜尋」頁影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
       "站名同路線編號都可以點按跳過去；地圖圖釘點按睇站名。",
@@ -4755,8 +4841,14 @@ function renderAbout() {
 // Floating back-to-top on long lists (Crystal, 2026-12-13), clear of
 // the tab bar and safe area.
 const backTopBtn = document.getElementById("backtop");
+// v2.7: 回到頂部 hides while the planner 比較 bar is visible — the
+// two shared the bottom-right corner and overlapped.
+function syncBackTop() {
+  const btn = document.getElementById("backtop");
+  if (!btn) return;
+  btn.style.display = window.scrollY > 600 && !document.querySelector(".comparebar") ? "block" : "none";
+}
 if (backTopBtn) {
-  const syncBackTop = () => { backTopBtn.style.display = window.scrollY > 600 ? "block" : "none"; };
   window.addEventListener("scroll", syncBackTop, { passive: true });
   backTopBtn.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
   syncBackTop();
