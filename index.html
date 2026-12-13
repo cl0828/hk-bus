@@ -157,7 +157,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.2";
+const APP_VERSION = "v2.3";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -252,7 +252,7 @@ try {
     if (validDataShape(cached) && cached.builtAt && DATA.builtAt && cached.builtAt > DATA.builtAt) {
       for (const k of Object.keys(DATA)) delete DATA[k];
       Object.assign(DATA, cached);
-      dataSourceNote = "已更新資料（本機快取）";
+      dataSourceNote = "已更新資料（本機快取）" + (cached.partialNote ? `，${cached.partialNote}` : "");
     }
   }
 } catch { /* corrupted/quota cache: embedded snapshot stays */ }
@@ -1952,7 +1952,7 @@ function footerHtml() {
   return `<footer>資料最後更新：${esc(built)}（${esc(dataSourceNote)}）<br>${esc(APP_VERSION_LABEL)} · <button type="button" id="dataupdatebtn" aria-label="更新巴士資料">更新資料</button><span id="dataupdatestatus" role="status"></span></footer>`;
 }
 
-// ---- 更新資料 (v2.2): rebuild the index in the browser ----
+// ---- 更新資料 (v2.3): rebuild the index in the browser ----
 // Hybrid: the embedded snapshot is the fallback; 更新資料 fetches the
 // official operator feeds that allow browser access (KMB bulk route /
 // stop / route-stop, NLB route + stop lists, Citybus route-stop per
@@ -1960,9 +1960,40 @@ function footerHtml() {
 // over the snapshot (fares, service patterns and headway bands come
 // from the snapshot because the TD fare/headway files do not allow
 // browser reads), validates counts, caches the result in
-// localStorage and reloads. Any failure keeps the current data and
-// says so. Code changes still need a new index.html.
+// localStorage and reloads. Code changes still need a new index.html.
+//
+// v2.3 fix: data.etabus.gov.hk intermittently answers the bulk feeds
+// with HTTP 403 (observed alternating 200/403 on 2026-12-13), and the
+// v2.2 all-or-nothing Promise.all over four feeds made 更新資料 fail
+// almost every time, instantly, with a generic message. Now each feed
+// downloads sequentially with retries and backoff, failures name the
+// feed and HTTP status, and a failed NLB/Citybus stage degrades to an
+// honestly labelled partial update (snapshot data kept for that
+// operator) instead of aborting everything. Only the interdependent
+// KMB trio aborts the update, keeping current data untouched.
 let dataUpdating = false;
+const feedSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Fetch one named official feed, retrying transient failures (the
+// etabus host's intermittent 403s included). Throws an Error whose
+// message names the feed and the last status, for the footer message.
+async function fetchFeed(nameTc, url, timeoutMs, retries = 4) {
+  let last = "網絡錯誤";
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) await feedSleep(700 * attempt + Math.random() * 500);
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        if (!res.ok) { last = `HTTP ${res.status}`; continue; }
+        return await res.json();
+      } finally { clearTimeout(t); }
+    } catch (e) {
+      last = e && e.name === "AbortError" ? "逾時" : "網絡錯誤";
+    }
+  }
+  throw new Error(`${nameTc}下載失敗（${last}）`);
+}
 async function rebuildDataFromOfficial(onProgress) {
   const base = JSON.parse(JSON.stringify(DATA));
   const strings = base.strings;
@@ -2000,19 +2031,29 @@ async function rebuildDataFromOfficial(onProgress) {
   const routeByKey = new Map(routes.map((r, i) => [r[0], i]));
   let addedRoutes = 0, updatedSeqs = 0;
 
-  onProgress("下載九巴／龍運路線、車站資料中…");
-  const [kmbRoutesRaw, kmbStopsRaw, kmbRouteStopsRaw, nlbRaw] = await Promise.all([
-    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/route", 60000),
-    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/stop", 60000),
-    fetchJson("https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000),
-    fetchJson("https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list", 30000),
-  ]);
+  const partial = [];
+  onProgress("下載九巴／龍運路線資料中…");
+  const kmbRoutesRaw = await fetchFeed("九巴路線資料", "https://data.etabus.gov.hk/v1/transport/kmb/route", 60000);
+  onProgress("下載九巴／龍運車站資料中…");
+  const kmbStopsRaw = await fetchFeed("九巴車站資料", "https://data.etabus.gov.hk/v1/transport/kmb/stop", 60000);
+  onProgress("下載九巴／龍運站序資料中…");
+  const kmbRouteStopsRaw = await fetchFeed("九巴站序資料", "https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000);
   const kmbRoutes = kmbRoutesRaw?.data || [];
   const kmbStops = kmbStopsRaw?.data || [];
   const kmbRouteStops = kmbRouteStopsRaw?.data || [];
-  const nlbRoutes = nlbRaw?.routes || [];
-  if (kmbRoutes.length < 1000 || kmbStops.length < 4000 || kmbRouteStops.length < 20000 || nlbRoutes.length < 30) {
-    throw new Error("official feed incomplete");
+  if (kmbRoutes.length < 1000 || kmbStops.length < 4000 || kmbRouteStops.length < 20000) {
+    throw new Error("九巴資料不完整");
+  }
+  // NLB is independent: a failed list degrades to a partial update
+  // (snapshot NLB data kept), never an aborted update.
+  let nlbRoutes = [];
+  try {
+    const nlbRaw = await fetchFeed("嶼巴路線資料", "https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list", 30000, 2);
+    nlbRoutes = nlbRaw?.routes || [];
+    if (nlbRoutes.length < 30) throw new Error("嶼巴資料不完整");
+  } catch {
+    nlbRoutes = [];
+    partial.push("嶼巴資料未能更新（沿用現有嶼巴資料）");
   }
   for (const st of kmbStops) ensureStop("KMB", st.stop, st.name_tc, st.name_en, parseFloat(st.lat), parseFloat(st.long));
   const kmbSeq = new Map();
@@ -2045,11 +2086,15 @@ async function rebuildDataFromOfficial(onProgress) {
     if (seq.length >= 2) { routeStops[ri] = seq; updatedSeqs++; }
   }
 
-  onProgress("下載嶼巴路線、車站資料中…");
+  if (nlbRoutes.length) onProgress("下載嶼巴路線、車站資料中…");
+  let nlbFailed = 0;
   await mapLimit(nlbRoutes, 12, async (r) => {
-    const raw = await fetchJson(`https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=list&routeId=${r.routeId}`, 30000);
+    let raw;
+    try {
+      raw = await fetchFeed("嶼巴車站資料", `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=list&routeId=${r.routeId}`, 30000, 2);
+    } catch { nlbFailed++; return; }
     const list = raw?.stops || [];
-    if (list.length < 2) return;
+    if (list.length < 2) { nlbFailed++; return; }
     const key = `NLB|${r.routeNo}|R${r.routeId}|1`;
     let ri = routeByKey.get(key);
     const seq = list.map((st) => ensureStop("NLB", String(st.stopId), st.stopName_c, st.stopName_e,
@@ -2070,6 +2115,9 @@ async function rebuildDataFromOfficial(onProgress) {
     nlbFares[ri] = fares;
     updatedSeqs++;
   });
+  if (nlbRoutes.length && nlbFailed > 0) {
+    partial.push(`嶼巴 ${nlbFailed} 條路線未能更新（沿用現有資料）`);
+  }
 
   onProgress("更新城巴站序中…");
   const ctbIdxs = routes.map((r, i) => (r[14] === "ctb" ? i : -1)).filter((i) => i >= 0);
@@ -2078,9 +2126,9 @@ async function rebuildDataFromOfficial(onProgress) {
   await mapLimit(ctbIdxs, 12, async (ri) => {
     const r = routes[ri];
     try {
-      const raw = await fetchJson(
+      const raw = await fetchFeed("城巴站序資料",
         `https://rt.data.gov.hk/v2/transport/citybus/route-stop/CTB/${encodeURIComponent(r[3])}/${r[4] === "I" ? "inbound" : "outbound"}`,
-        20000,
+        20000, 1,
       );
       const list = (raw?.data || []).slice().sort((a, b) => a.seq - b.seq);
       if (list.length < 2) return;
@@ -2088,7 +2136,9 @@ async function rebuildDataFromOfficial(onProgress) {
       for (const x of list) if (!stopIdxByKey.has(`CTB|${x.stop}`)) ctbNewStopIds.add(String(x.stop));
     } catch { /* keep snapshot sequence for this direction */ }
   });
-  if (ctbSeqs.size < ctbIdxs.length * 0.8) throw new Error("citybus feed incomplete");
+  if (ctbSeqs.size < ctbIdxs.length * 0.8) {
+    partial.push("城巴站序未能完全更新（沿用現有城巴站序）");
+  }
   await mapLimit([...ctbNewStopIds], 12, async (stopId) => {
     try {
       const raw = await fetchJson(`https://rt.data.gov.hk/v2/transport/citybus/stop/${stopId}`, 15000);
@@ -2133,14 +2183,16 @@ async function rebuildDataFromOfficial(onProgress) {
   }
 
   const withSeq = routeStops.filter((x) => x && x.length >= 2).length;
+  const partialNote = partial.length ? `部分更新：${partial.join("；")}` : "";
   const next = {
     builtAt: new Date().toISOString(),
+    partialNote,
     fareSnapshotDate: base.fareSnapshotDate,
     cos, strings, masks: base.masks, stops, routes, routeStops,
     nlbFares, groups, places: base.places,
   };
-  if (!validDataShape(next) || withSeq < routes.length * 0.95) throw new Error("rebuilt index failed validation");
-  return { data: next, addedRoutes, updatedSeqs, routeCount: routes.length, stopCount: stops.length };
+  if (!validDataShape(next) || withSeq < routes.length * 0.95) throw new Error("更新後資料驗證失敗");
+  return { data: next, addedRoutes, updatedSeqs, routeCount: routes.length, stopCount: stops.length, partialNote };
 }
 
 document.addEventListener("click", async (e) => {
@@ -2158,10 +2210,11 @@ document.addEventListener("click", async (e) => {
       say(" 更新完成但未能儲存快取（儲存空間不足），已保留現有資料。");
       return;
     }
-    say(` 更新完成：${result.routeCount} 個路線方向、${result.stopCount} 個車站，重新載入中…`);
-    setTimeout(() => location.reload(), 600);
-  } catch {
-    say(" 更新失敗（網絡或官方數據源問題），已保留現有資料，稍後再試。");
+    say(` 更新完成${result.partialNote ? `（${result.partialNote}）` : ""}：${result.routeCount} 個路線方向、${result.stopCount} 個車站，重新載入中…`);
+    setTimeout(() => location.reload(), 900);
+  } catch (e) {
+    const why = e && e.message ? e.message : "網絡或官方數據源問題";
+    say(` 更新失敗：${why}，已保留現有資料，稍後再試。`);
   } finally {
     dataUpdating = false;
     const b = document.getElementById("dataupdatebtn");
@@ -4363,7 +4416,7 @@ function renderAbout() {
       "車站暫停／遷移通告以運輸署交通通告為準；巴士公司自己公佈嘅安排可能冇顯示，冇警告唔代表車站一定正常。",
       "特別日子路線（賽馬日、清明節／重陽節、活動散場）以營辦商公布為準；觀光／特別服務行程規劃唔會建議搭。",
       "公眾假期列到 2027 年；步行路線按行人網絡估算，未必反映臨時封路。",
-      "頁底「更新資料」會向官方數據源下載最新路線／車站／站序並儲存在電話，唔使換檔案；更新失敗會保留現有資料。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
+      "頁底「更新資料」會向官方數據源下載最新路線／車站／站序並儲存在電話，唔使換檔案；個別數據源暫時失敗會自動重試，部分更新會標明邊部分沿用現有資料，完全失敗會保留現有資料並顯示邊個數據源出問題。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
       `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}）；唔同即係其中一個未更新。`,
     ]],
   ];
