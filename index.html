@@ -22,7 +22,6 @@ button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
 #app{max-width:760px;margin:0 auto;padding:12px 14px calc(86px + env(safe-area-inset-bottom))}
-#farebar{max-width:760px;margin:0 auto;padding:12px 14px 0}
 h1{font-size:22px;margin:4px 0 2px}
 h2{font-size:19px;margin:16px 0 8px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 10px}
@@ -102,10 +101,17 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .deps{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px;line-height:1.6;margin-top:4px}
 .deps .gap{margin-left:8px}
 #backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1001;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
+.farechipwrap{position:relative;display:inline-flex;flex:none;vertical-align:middle}
+.farechip{border:1px solid var(--accent);border-radius:999px;padding:3px 10px;min-height:32px;font-size:13px;font-weight:800;color:var(--accent);white-space:nowrap}
+.faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:60;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.faremenu button{border-radius:7px;padding:6px 16px;text-align:left;min-height:36px;font-weight:700;color:var(--dim);white-space:nowrap}
+.faremenu button.on{background:var(--accent);color:var(--on-accent)}
+.farechiprow{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:8px 0}
+.etastatus{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:8px 0}
+.refreshbtn{color:var(--accent);font-weight:800;min-height:32px;padding:2px 4px;white-space:nowrap}
 </style>
 </head>
 <body>
-<div id="farebar"></div>
 <div id="app"></div>
 <button id="backtop" type="button" aria-label="回到頂部">↑ 回到頂部</button>
 <nav id="tabbar" aria-label="主選單">
@@ -136,7 +142,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v1.8";
+const APP_VERSION = "v1.9";
 const APP_VERSION_DATE = "2026-12-13";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -154,8 +160,9 @@ const $app = document.getElementById("app");
 //    strokes never trigger search or a 找不到 message;
 //  * there is no 搜尋 button (search is live); a ✕ clear sits inside
 //    the box and Enter commits immediately (Enter during composition
-//    still confirms the candidate character). The planner keeps
-//    搜尋最佳巴士： planning is not live search.
+//    still confirms the candidate character). The planner
+//    auto-searches once both endpoints are selected (v1.9 removed
+//    its 搜尋最佳巴士 button; typing alone never fires it).
 const LIVE_SEARCH_DEBOUNCE_MS = 350;
 function searchFieldHtml(id, placeholder, value, ariaLabel) {
   return `<div class="searchwrap"><input id="${id}" type="text" placeholder="${esc(placeholder)}" value="${esc(value || "")}" aria-label="${esc(ariaLabel)}" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="search"><button type="button" class="clearbtn" id="${id}-clear" aria-label="清除搜尋" style="display:${value ? "" : "none"}">✕</button></div>`;
@@ -333,21 +340,49 @@ function convertedTotalOf(opt) {
     return Math.round(busLegs.reduce((sum, l) => sum + convertFare(l.fare, l.r.route, l.r.co), 0) * 10) / 10;
   return convertFare(opt.totalFare, busLegs[0]?.r.route || "", busLegs[0]?.r.co || "");
 }
-function renderFareBar() {
-  const bar = document.getElementById("farebar");
-  if (!bar) return;
-  bar.style.display = tab === "about" && view.name === "home" ? "none" : "";
-  bar.innerHTML = `<div class="seg seg3" role="group" aria-label="車費類別" style="margin:0">
-    ${[["adult", "成人"], ["child", "小童"], ["elderly", "長者"]].map(([t, label]) =>
-      `<button data-faretype="${t}" class="${fareType === t ? "on" : ""}" aria-pressed="${fareType === t}">${label}</button>`).join("")}
-  </div><p class="dim small" style="margin:6px 0 0">${PROJECTED_FARE_NOTE}</p>`;
-  bar.querySelectorAll("[data-faretype]").forEach((b) => b.addEventListener("click", () => {
+// Compact fare chip (Crystal, v1.9), identical to the space:
+// 「長者 ▾」 beside the fare line, tap opens 成人 / 小童 / 長者. Only
+// where fares show — route detail, stop board, planner results —
+// never on home/search screens. Sectional fares recalculate because
+// every fare renders through fareText/convertFare; selection is
+// remembered in localStorage.
+const FARE_TYPE_OPTIONS = [["adult", "成人"], ["child", "小童"], ["elderly", "長者"]];
+function fareChipHtml() {
+  const label = (FARE_TYPE_OPTIONS.find(([t]) => t === fareType) || FARE_TYPE_OPTIONS[0])[1];
+  return `<span class="farechipwrap"><button type="button" class="farechip" data-farechip aria-haspopup="true" aria-expanded="false" aria-label="車費類別：${label}，點按更改">${label} ▾</button><span class="faremenu" role="group" aria-label="車費類別" style="display:none">${FARE_TYPE_OPTIONS.map(([t, l]) => `<button type="button" data-faretype="${t}" class="${fareType === t ? "on" : ""}" aria-pressed="${fareType === t}">${l}</button>`).join("")}</span></span>`;
+}
+function fareChipRowHtml() {
+  return `<div class="farechiprow">${fareChipHtml()}<span class="dim small">${PROJECTED_FARE_NOTE}</span></div>`;
+}
+function bindFareChips() {
+  document.querySelectorAll("[data-farechip]").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const menu = chip.nextElementSibling;
+      const open = menu.style.display !== "none";
+      document.querySelectorAll(".faremenu").forEach((m) => { m.style.display = "none"; });
+      document.querySelectorAll("[data-farechip]").forEach((c) => c.setAttribute("aria-expanded", "false"));
+      if (!open) { menu.style.display = "flex"; chip.setAttribute("aria-expanded", "true"); }
+    });
+  });
+  document.querySelectorAll("[data-faretype]").forEach((b) => b.addEventListener("click", () => {
     fareType = b.dataset.faretype;
     try { localStorage.setItem("hkbus-fare-type", fareType); } catch {}
     const y = window.scrollY;
     render();
     window.scrollTo(0, y);
   }));
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest || !e.target.closest(".farechipwrap")) {
+    document.querySelectorAll(".faremenu").forEach((m) => { m.style.display = "none"; });
+    document.querySelectorAll("[data-farechip]").forEach((c) => c.setAttribute("aria-expanded", "false"));
+  }
+});
+// 「即時班次已更新（19:41） ↻ 重新整理」 on one line (Crystal, v1.9):
+// refresh beside the updated time, no full button row. The status
+// text span is updated in place so the button is never wiped.
+function etaStatusHtml(id, autoSecs) {
+  return `<div class="etastatus dim small" role="status"><span id="${id}">載入即時班次中…</span><button type="button" class="refreshbtn" id="refreshbtn" aria-label="重新整理班次">↻ 重新整理</button><span class="dim" style="font-size:12px">每 ${autoSecs || 45} 秒自動更新</span></div>`;
 }
 const routeByKey = new Map(ROUTES.map((r) => [r.key, r]));
 const GROUPS = DATA.groups.map((g, i) => ({
@@ -1730,12 +1765,32 @@ function goBack() {
   if (navDepth > 0) { navDepth--; history.back(); }
   else navigate({ name: "home" }, tab, true);
 }
-function setTab(t) { navigate({ name: "home" }, t); }
+// Tab switch clears everything (Crystal, v1.9, option 2): every
+// tab-bar tap resets inputs, selections and results to a fresh
+// screen. Fare-type selection (localStorage), weather and the
+// version footer stay. 返回 within a tab never calls this, so
+// back-navigation keeps its context. The one exception is the
+// explicit 去車站搜尋 button, which carries its query across on
+// purpose via opts.stopQuery.
+function resetTabState() {
+  routeQuery = ""; routeLimit = 30; routeStopLimit = 15;
+  stopQuery = ""; stopLimit = 30;
+  photoState = { open: false };
+  boardQuery = ""; boardCache = null; boardExpanded = false;
+  planFrom = null; planTo = null; planSort = "fastest"; planMode = "now";
+  planFromText = ""; planToText = ""; planTimeVal = "";
+  planResult = null; planError = ""; planPending = false;
+  planRunSeq++;
+}
+function setTab(t, opts) {
+  resetTabState();
+  if (opts && opts.stopQuery) stopQuery = opts.stopQuery;
+  navigate({ name: "home" }, t);
+}
 document.querySelectorAll("#tabbar button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
 function stopRefresh() { if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; } }
 function render() {
   stopRefresh();
-  renderFareBar();
   document.querySelectorAll("#tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   window.scrollTo(0, 0);
   if (view.name === "route") return renderRouteDetail(view.routeIdx, view.seq, view.backLabel);
@@ -1873,7 +1928,7 @@ function routeCardHtml(r) {
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
     <span class="enname" style="display:block">${esc(r.origEn)} → ${esc(r.destEn)}</span>
     ${r.specialNoteTc ? `<span class="small bold" style="display:block;color:#ffd34d">${esc(r.specialNoteTc)}</span>` : ""}
-    <span class="fareline" style="display:block">${r.fare != null ? `全程 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
+    <span class="fareline" style="display:block">${r.fare != null ? `全程 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}，長者半價</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
   </button></div>`;
 }
 function bindRouteCards(root, backLabel) {
@@ -1941,7 +1996,7 @@ function updateRouteResults() {
   zone.innerHTML = routeResultsHtml(routeQuery.trim());
   document.getElementById("moreroutes")?.addEventListener("click", () => { routeLimit += 60; updateRouteResults(); });
   document.getElementById("morestops")?.addEventListener("click", () => { routeStopLimit += 30; updateRouteResults(); });
-  document.getElementById("gostops")?.addEventListener("click", () => { stopQuery = routeQuery; setTab("stops"); });
+  document.getElementById("gostops")?.addEventListener("click", () => setTab("stops", { stopQuery: routeQuery }));
   zone.querySelectorAll("[data-place]").forEach((b) => b.addEventListener("click", () => navigate({ name: "place", placeId: b.dataset.place })));
   bindRouteCards(zone, "返回");
   bindGroupCards(zone, "返回");
@@ -1988,7 +2043,8 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     <div style="margin-top:6px"><span class="routeno" style="font-size:28px">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>
     <div class="stopname" style="text-decoration:none;font-size:19px">${esc(r.origTc)} → ${esc(r.destTc)}</div>
     <div class="enname">${esc(r.origEn)} → ${esc(r.destEn)}</div>
-    <div class="fareline">${r.fare != null ? `全程車費 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}，長者半價</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${r.stopIdxs.length} 站</div>
+    <div class="fareline" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span>${r.fare != null ? `全程車費 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${r.stopIdxs.length} 站</span>${fareChipHtml()}</div>
+    <div class="dim" style="font-size:12px;margin-top:2px">${PROJECTED_FARE_NOTE}</div>
     ${r.specialNoteTc ? `<div class="small bold" style="color:#ffd34d">${esc(r.specialNoteTc)}</div>` : ""}
     ${svcText ? `<div class="dim small">服務時間（總站開出）：${esc(svcText)}</div>` : ""}
     ${changes.length ? `<div class="small" style="margin-top:4px"><span class="bold">分段收費：</span>${esc(changes.join(" · "))}</div>` : ""}
@@ -1998,14 +2054,14 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     <div class="chips">
       ${reverse ? `<button class="btn2" id="rev">⇅ 往 ${esc(reverse.destTc)}</button>` : ""}
       <button class="btn2" id="mapbtn" aria-expanded="false">在地圖查看路線</button>
-      <button class="btn2" id="refreshbtn">重新整理班次</button>
     </div>
     <div id="routemap"></div>
-    <div id="etastatus" class="dim small">載入即時班次中…</div>
+    ${etaStatusHtml("etastatus")}
     <ol id="stoplist" style="list-style:none;margin:8px 0;padding:0"></ol>
     <p class="dim small">即時班次每 45 秒自動更新。🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。嶼巴未有提供即時到站時間。</p>
     ${footerHtml()}`;
   document.getElementById("back").addEventListener("click", goBack);
+  bindFareChips();
   if (reverse) document.getElementById("rev").addEventListener("click", () => openRoute(reverse.idx, null, backLabel));
   document.getElementById("refreshbtn").addEventListener("click", () => loadRouteEtas(r, highlightSeq));
   let mapShown = false, mapHandle = null;
@@ -2591,15 +2647,17 @@ async function renderBoard(groupIdx, backLabel, mapOpen) {
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
     <h2 style="margin-top:6px">${esc(g.nameTc)}${groupCode(g) ? ` <span class="dim" style="font-size:14px">(${esc(groupCode(g))})</span>` : ""}${coChips(g.cos)}</h2>
     <p class="dim small" style="margin-top:-4px">${esc(g.nameEn)}</p>
+    ${fareChipRowHtml()}
     ${peakNowBanner()}
-    <div class="chips"><button class="btn2" id="mapbtn" aria-expanded="${!!mapOpen}">${mapOpen ? "收起地圖" : "在地圖查看位置"}</button><button class="btn2" id="refreshbtn">重新整理班次</button></div>
+    <div class="chips"><button class="btn2" id="mapbtn" aria-expanded="${!!mapOpen}">${mapOpen ? "收起地圖" : "在地圖查看位置"}</button></div>
     <div id="boardmap"></div>
+    ${etaStatusHtml("boardstatus", 30)}
     <div class="searchrow">${searchFieldHtml("bq", "搜尋此站路線：編號或地點，例如 43X、尖沙咀", "", "搜尋此站路線")}</div>
-    <div id="boardstatus" class="dim small">載入即時班次中…</div>
     <div id="boardlist"></div>
-    <p class="dim small">每 30 秒自動更新。嶼巴暫未提供即時班次。</p>
+    <p class="dim small">嶼巴暫未提供即時班次。</p>
     ${footerHtml()}`;
   document.getElementById("back").addEventListener("click", goBack);
+  bindFareChips();
   let mapShown = !!mapOpen, showNearby = false, mapHandle = null;
   const drawBoardMap = () => {
     const zone = document.getElementById("boardmap");
@@ -2819,6 +2877,7 @@ let planFromText = "", planToText = "";
 let planTimeVal = "";
 let planResult = null; // {options, raining, messageTc, noServiceCount, submittedSort, peakHeading}
 let planError = "", planPending = false;
+let planRunSeq = 0; // supersedes stale auto-search runs (swap/tab-clear mid-search)
 function defaultPlanTime() {
   const d = new Date(Date.now() + 30 * 60000);
   const p = hktParts(d);
@@ -3505,6 +3564,9 @@ function rankPlanOptions(options, sort, raining) {
 // name that matches exactly one grouped stop or one place is accepted
 // on Enter / 搜尋最佳巴士； same-name multiples stay a choice in the
 // suggestion list, never a guess. Aligned with the space StopPicker.
+// v1.9: no 搜尋最佳巴士 button — selecting the second endpoint (tap
+// or Enter exact name), swap, time-mode, time and sort changes
+// auto-search; typing alone never fires a search.
 function resolveExactEndpoint(text) {
   const q = (text || "").trim();
   if (!q) return null;
@@ -3557,20 +3619,20 @@ function renderPickerSuggestions(id, setEp, setText) {
     setEp(ep);
     setText(endpointNameTc(ep));
     renderPlan();
-    if (planFrom && planTo && planResult) runPlan();
+    if (planFrom && planTo) runPlan();
   }));
   list.querySelectorAll("[data-place]").forEach((b) => b.addEventListener("click", () => {
     const ep = { type: "place", place: PLACES.find((x) => x.id === b.dataset.place) };
     setEp(ep);
     setText(endpointNameTc(ep));
     renderPlan();
-    if (planFrom && planTo && planResult) runPlan();
+    if (planFrom && planTo) runPlan();
   }));
 }
 function bindEndpointPicker(id, ep, setEp, getText, setText) {
   if (ep) {
     const clear = document.getElementById(`${id}-epclear`);
-    if (clear) clear.addEventListener("click", () => { setEp(null); setText(""); renderPlan(); });
+    if (clear) clear.addEventListener("click", () => { setEp(null); setText(""); planResult = null; planError = ""; planRunSeq++; renderPlan(); });
     return;
   }
   const input = document.getElementById(id);
@@ -3585,7 +3647,7 @@ function bindEndpointPicker(id, ep, setEp, getText, setText) {
       setEp(r);
       setText(endpointNameTc(r));
       renderPlan();
-      if (planFrom && planTo && planResult) runPlan();
+      if (planFrom && planTo) runPlan();
     }
   });
   // Restore suggestions under preserved text after a re-render
@@ -3614,7 +3676,7 @@ function renderPlan() {
       ${[["fastest", "最快"], ["cheapest", "最平"], ["transfers", "最少轉乘"]].map(([s, label]) =>
         `<button data-sort="${s}" class="${planSort === s ? "on" : ""}" aria-pressed="${planSort === s}">${label}</button>`).join("")}
     </div>
-    <button class="btn" id="goplan" style="width:100%" ${planPending ? "disabled" : ""}>${planPending ? "規劃中…" : "搜尋最佳巴士"}</button>
+    ${(!planFrom || !planTo) && !planPending ? `<p class="dim small" role="status">${planFrom ? "揀埋目的地就會自動搜尋最佳巴士。" : planTo ? "揀埋起點就會自動搜尋最佳巴士。" : "揀好起點同目的地就會自動搜尋最佳巴士。"}</p>` : ""}
     ${planPending ? `<p class="dim small" style="text-align:center" role="status" id="planpending">正在比較直達、轉車一次同轉車兩次路線同即時班次…</p>` : ""}
     ${planError ? `<p class="err" role="alert">${esc(planError)}</p>` : ""}
     <div id="planresults">${planResult ? planResultsHtml() : ""}</div>
@@ -3625,31 +3687,34 @@ function renderPlan() {
     [planFrom, planTo] = [planTo, planFrom];
     [planFromText, planToText] = [planToText, planFromText];
     renderPlan();
-    if (planResult && planFrom && planTo) runPlan();
+    if (planFrom && planTo) runPlan();
   });
   $app.querySelectorAll("[data-timemode]").forEach((b) => b.addEventListener("click", () => {
     planMode = b.dataset.timemode;
     renderPlan();
-    if (planResult && planFrom && planTo) runPlan();
+    if (planFrom && planTo) runPlan();
   }));
   const timeInput = document.getElementById("plantime");
   if (timeInput) timeInput.addEventListener("change", () => {
     planTimeVal = timeInput.value;
-    if (planResult && planFrom && planTo) runPlan();
+    if (planFrom && planTo) runPlan();
     else renderPlan();
   });
   $app.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("click", () => {
     planSort = b.dataset.sort;
-    renderPlan(); // instant re-sort of the same evaluated options
+    // Instant re-sort of the same evaluated options (auto-search
+    // equivalent); with both endpoints but no result yet, search now.
+    if (planFrom && planTo && !planResult) runPlan();
+    else renderPlan();
   }));
-  document.getElementById("goplan").addEventListener("click", runPlan);
+  bindFareChips();
   bindPlanCards();
 }
 async function runPlan() {
   planError = "";
-  // Accept an unambiguous exact typed name on search, so typing the
-  // full name and pressing 搜尋最佳巴士 works even without tapping a
-  // suggestion. Ambiguous / unknown typed names get a specific
+  // Accept an unambiguous exact typed name, so typing the full name
+  // and pressing Enter works even without tapping a suggestion.
+  // Ambiguous / unknown typed names get a specific
   // message and the suggestions stay under the box to choose from.
   const resolveSide = (ep, text, label) => {
     if (ep) return { ep };
@@ -3695,6 +3760,7 @@ async function runPlan() {
       return;
     }
   }
+  const seq = ++planRunSeq;
   planPending = true;
   renderPlan();
   const started = Date.now();
@@ -3704,17 +3770,20 @@ async function runPlan() {
   }, 500);
   try {
     const computed = await computePlan();
+    if (seq !== planRunSeq) return; // superseded by swap/clear/tab switch
     const peakLabel = planMode === "now" ? null : peakInputLabel(planTimeVal);
     planResult = {
       ...computed,
       peakHeading: peakLabel ? `${planMode === "leave" ? "出發時間" : "到達時間"} ${peakLabel} 屬繁忙時段` : null,
     };
   } catch {
-    planError = "規劃失敗，請稍後再試。";
+    if (seq === planRunSeq) planError = "規劃失敗，請稍後再試。";
   } finally {
     clearInterval(tick);
-    planPending = false;
-    if (tab === "plan" && view.name === "home") renderPlan();
+    if (seq === planRunSeq) {
+      planPending = false;
+      if (tab === "plan" && view.name === "home") renderPlan();
+    }
   }
 }
 function walkSummary(leg) {
@@ -3796,13 +3865,14 @@ function planResultsHtml() {
   const shown = rankPlanOptions(planResult.options, planSort, planResult.raining);
   planResult._shown = shown;
   return `
+    ${fareChipRowHtml()}
     ${planResult.peakHeading ? peakBanner(planResult.peakHeading, true) : ""}
     ${planResult.raining ? `<p class="rain" role="status">現正落雨：已優先列出直達或同站轉乘方案，步行較少嘅方案會排前啲（包括地點去車站嘅步行）；步行轉乘只會在無其他合理選擇時顯示，並會標明需步行淋雨。</p>` : ""}
     ${planResult.messageTc ? `<p class="card bold" role="status">${esc(planResult.messageTc)}</p>` : ""}
     ${!shown.length && !planResult.messageTc ? `<p class="dim">在所選時間找不到直達、轉車一次或轉車兩次的可行方案（可能已過尾班車，或當日沒有服務）。請試其他時間、車站或地點。</p>` : ""}
     ${shown.map((o, i) => planCardHtml(o, i, shown)).join("")}
     ${planResult.noServiceCount > 0 ? `<p class="dim small">另有 ${planResult.noServiceCount} 個方案因當日無服務、已過尾班車或資料不足而未有列出。</p>` : ""}
-    <p class="dim small">車費按上落車站分段收費計（冇分段資料嘅程數標明「全程估算」）；${PROJECTED_FARE_NOTE}。行車時間按運輸署資料估算，「即時班次」出發時間來自即時數據。</p>`;
+    <p class="dim small">車費按上落車站分段收費計（冇分段資料嘅程數標明「全程估算」）。行車時間按運輸署資料估算，「即時班次」出發時間來自即時數據。</p>`;
 }
 const LEG_COLORS = ["#ff7a1a", "#38bdf8", "#a78bfa"];
 function bindPlanCards() {
@@ -3884,12 +3954,13 @@ function renderAbout() {
     ["點用", [
       "路線：打路線編號（如 1A、968）或地點／站名即時搜尋；點入路線睇沿途車站、下 2–3 班即時班次、車費同首尾班車。",
       "車站：打站名或地點搵站，睇嗰站所有路線嘅即時班次；有車嘅排最前，冇服務嘅收埋喺底部，點按展開睇原因。",
-      "行程規劃：揀起點同目的地，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間。",
+      "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。",
+      "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇會保留。",
       "影相搵站：喺「車站」頁影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
       "站名同路線編號都可以點按跳過去；地圖圖釘點按睇站名。",
     ]],
     ["車費", [
-      "頂部揀成人／小童／長者，所有車費同「最平」排名跟住變，選擇會記住。",
+      "車費旁邊有「成人／小童／長者 ▾」掣（路線、車站同行程結果入面），點按更改，所有車費包括分段收費同「最平」排名跟住變，選擇會記住。",
       "小童（12 歲以下）半價，進位到最接近嘅一毫；居民巴士大小同價。",
       "長者兩蚊兩折：成人車費 $10 或以下俾 $2，$10 以上俾兩折（四捨五入到一毫），原本平過 $2 就俾原價。",
       "機場 A／NA 線、馬場線、星級專線（P960／P968）、觀光線（H 線、HK1）同要預訂嘅特別服務唔適用兩蚊兩折，會標明「此路線不適用兩蚊兩折」，長者半價。",
