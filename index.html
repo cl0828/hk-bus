@@ -61,6 +61,8 @@ h2{font-size:19px;margin:24px 0 12px}
 .tapblock{display:block;width:100%;text-align:left}
 .weather{border:1px solid var(--weather-border);background:var(--weather-bg);border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65}
 #tabbar{position:fixed;left:0;right:0;bottom:0;background:var(--tabbar-bg);border-top:1px solid var(--border);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:1300}
+/* v2.8: keyboard open (body.kbopen) hides bottom tabs + compare bar so neither overlaps suggestions above the keyboard */
+body.kbopen #tabbar,body.kbopen .comparebar{display:none}
 #tabbar button{flex:1;padding:13px 0 11px;font-size:17px;font-weight:700;color:var(--dim)}
 #tabbar button.on{color:var(--accent)}
 .map{height:260px;border-radius:12px;overflow:hidden;margin:8px 0;background:var(--surface)}
@@ -178,7 +180,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.7";
+const APP_VERSION = "v2.8";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -787,7 +789,11 @@ function loadFavourites() {
 function saveFavourites(next) {
   try { localStorage.setItem(FAV_KEY, JSON.stringify(next.slice(0, FAV_MAX))); } catch { /* session only */ }
 }
-const favLabel = (f) => f.kind === "stop" ? f.nameTc : `${f.route} 往${f.destTc} · ${f.stopNameTc}`;
+// dirTc (v2.8): direction summary captured when a stop was starred;
+// favourites saved before v2.8 have none and derive it live from the
+// group at render (favouritesHtml), so existing same-name favourites
+// （錦駿苑 both directions) gain the line without being re-added.
+const favLabel = (f) => f.kind === "stop" ? (f.dirTc ? `${f.nameTc} · ${f.dirTc}` : f.nameTc) : `${f.route} 往${f.destTc} · ${f.stopNameTc}`;
 function favStarHtml(fav) {
   const isFav = loadFavourites().some((f) => f.id === fav.id);
   return `<button type="button" class="favstar ${isFav ? "on" : ""}" data-fav='${esc(JSON.stringify(fav))}' aria-label="${isFav ? "移除常用" : "加入常用"} ${esc(favLabel(fav))}" aria-pressed="${isFav}"><span aria-hidden>${isFav ? "★" : "☆"}</span></button>`;
@@ -2475,7 +2481,7 @@ async function rebuildDataFromOfficial(onProgress) {
 }
 
 // v2.5: a GitHub Actions job in the hk-bus repo rebuilds the index
-// server-side every day (03:00 HKT) and commits data.json beside
+// server-side every day (03:17 HKT since v2.8) and commits data.json beside
 // index.html. 更新資料 reads that same-origin file first — no CORS, no
 // KMB browser blocking, seconds instead of a minute. Fallbacks, in
 // order: the v2.4 in-browser rebuild (data.json missing/invalid, or
@@ -2664,7 +2670,7 @@ function groupCardHtml(g, extra) {
     <span class="enname" style="display:block">${esc(g.nameEn)}</span>
     ${extra || ""}
     <span class="dim small" style="display:block;margin-top:2px">${esc(groupRoutesText(g))}</span>
-  </button>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn })}</div></div>`;
+  </button>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}</div></div>`;
 }
 function bindGroupCards(root, backLabel) {
   root.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => openBoard(+b.dataset.group, backLabel || "返回搜尋", true)));
@@ -2756,10 +2762,15 @@ function favouritesHtml() {
   const favs = loadFavourites();
   if (!favs.length) return `<h2>★ 我的常用 <span class="dim small">（0/${FAV_MAX}）</span></h2><p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（最多 ${FAV_MAX} 個），之後喺度一眼睇下一班車。</p>`;
   return `<h2>★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>` + favs.map((f, i) => {
+    // v2.8: direction summary derived live from the group (same
+    // 往…方向 line as same-name search cards); stored dirTc is only
+    // the fallback if the group no longer resolves.
+    const dir = f.kind === "stop" ? ((GROUPS[f.groupIdx] ? groupRoutesText(GROUPS[f.groupIdx]) : "") || f.dirTc || "") : "";
+    const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
     const main = f.kind === "stop"
-      ? `<span class="kindbadge">車站</span><span class="stopname">${esc(f.nameTc)}</span><span class="enname" style="display:block">${esc(f.nameEn || "")}</span>`
+      ? `<span class="kindbadge">車站</span><span class="stopname">${esc(f.nameTc)}</span><span class="enname" style="display:block">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim small" style="display:block;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
       : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:19px">${esc(f.route)}</span> <span class="bold">往${esc(f.destTc)}</span>${coChips([f.co])}<span class="dim small" style="display:block">喺 ${esc(f.stopNameTc)} 上車</span>`;
-    return `<div class="card"><div class="favrow"><button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(f))}，查看即時班次">${main}<span class="dim small" id="favlive-${i}" style="display:block">載入下一班車…</span></button>${favStarHtml(f)}</div></div>`;
+    return `<div class="card"><div class="favrow"><button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim small" id="favlive-${i}" style="display:block">載入下一班車…</span></button>${favStarHtml(starFav)}</div></div>`;
   }).join("");
 }
 async function loadFavouriteLive() {
@@ -3418,7 +3429,7 @@ async function renderBoard(groupIdx, backLabel, mapOpen) {
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
     <h2 style="margin-top:6px">${esc(g.nameTc)}${groupCode(g) ? ` <span class="dim" style="font-size:14px">(${esc(groupCode(g))})</span>` : ""}${coChips(g.cos)}</h2>
     <p class="dim small" style="margin-top:-4px">${esc(g.nameEn)}</p>
-    <div style="display:flex;align-items:center;gap:4px"><span class="dim small">加入常用（呢個車站）</span>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn })}</div>
+    <div style="display:flex;align-items:center;gap:4px"><span class="dim small">加入常用（呢個車站）</span>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}</div>
     ${fareChipRowHtml()}
     ${peakNowBanner()}
     <div class="chips"><button class="btn2" id="mapbtn" aria-expanded="${!!mapOpen}">${mapOpen ? "收起地圖" : "在地圖查看位置"}</button></div>
@@ -4794,7 +4805,8 @@ function renderAbout() {
   const sections = [
     ["點用", [
       "搜尋：一個搜尋框搵晒路線、車站同地點，結果標明「路線」定「車站 / 地點」；打路線編號（如 1A、968）、站名或地點即時搜尋，點入路線睇沿途車站同下 2–3 班即時班次，點入車站睇嗰站所有路線（有車嘅排最前，冇服務嘅收埋喺底部）。",
-      "我的常用：喺「搜尋」頁頂，最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下一班車。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。",
+      "我的常用：喺「搜尋」頁頂，最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下一班車，車站常用仲會顯示方向（往…方向 · 共 N 條路線），同名車站唔會撈亂。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。",
+      "打字開咗鍵盤時，底部選單會自動收埋，唔會遮住搜尋建議；收起鍵盤就會出返。",
       "附近車站：喺「搜尋」頁撳「📍 附近車站」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
       "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色。",
       "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
@@ -4841,12 +4853,52 @@ function renderAbout() {
 // Floating back-to-top on long lists (Crystal, 2026-12-13), clear of
 // the tab bar and safe area.
 const backTopBtn = document.getElementById("backtop");
+// v2.8: keyboard open hides the bottom tab bar (body.kbopen, template
+// CSS also hides the planner 比較 bar) so nothing overlaps the search
+// suggestions above the keyboard. Detection identical to the space
+// (useKeyboardOpen): editable field focused on a coarse-pointer
+// device, or visual viewport shrunk by the keyboard; desktop focus
+// alone never hides the tabs. Keyboard dismissed while the field
+// stays focused (iOS swipe-down) grows the visual viewport back —
+// that restore is remembered until the next focus / shrink.
+let keyboardOpen = false;
+function isEditableTarget(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName !== "INPUT") return false;
+  return !["checkbox", "radio", "file", "button", "submit", "reset", "hidden", "range", "color"].includes((el.type || "text").toLowerCase());
+}
+(function watchKeyboard() {
+  let timer = 0, wasShrunk = false, dismissed = false;
+  const shrunkNow = () => window.visualViewport ? window.visualViewport.height < window.innerHeight * 0.8 : false;
+  const compute = (focused) => {
+    const isFocused = focused ?? isEditableTarget(document.activeElement);
+    const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
+    keyboardOpen = isFocused && (coarse || shrunkNow()) && !dismissed;
+    document.body.classList.toggle("kbopen", keyboardOpen);
+    syncBackTop();
+  };
+  document.addEventListener("focusin", (e) => { clearTimeout(timer); dismissed = false; compute(isEditableTarget(e.target)); });
+  document.addEventListener("focusout", () => { clearTimeout(timer); timer = setTimeout(() => compute(), 60); });
+  const onViewport = () => {
+    const shrunk = shrunkNow();
+    if (shrunk) dismissed = false;
+    else if (wasShrunk) dismissed = true; // keyboard dismissed, focus kept
+    wasShrunk = shrunk;
+    compute();
+  };
+  window.visualViewport?.addEventListener("resize", onViewport);
+  window.addEventListener("orientationchange", onViewport);
+  compute();
+})();
 // v2.7: 回到頂部 hides while the planner 比較 bar is visible — the
-// two shared the bottom-right corner and overlapped.
+// two shared the bottom-right corner and overlapped. v2.8: also
+// hidden while the keyboard is open.
 function syncBackTop() {
   const btn = document.getElementById("backtop");
   if (!btn) return;
-  btn.style.display = window.scrollY > 600 && !document.querySelector(".comparebar") ? "block" : "none";
+  btn.style.display = window.scrollY > 600 && !keyboardOpen && !document.querySelector(".comparebar") ? "block" : "none";
 }
 if (backTopBtn) {
   window.addEventListener("scroll", syncBackTop, { passive: true });
