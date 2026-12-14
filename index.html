@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Cache-Control" content="no-cache">
+<meta name="hkbus-version" content="v3.2">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -183,7 +184,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v3.1";
+const APP_VERSION = "v3.2";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -846,7 +847,39 @@ function saveFavourites(next) {
 // （錦駿苑 both directions) gain the line without being re-added.
 const favLabel = (f) => f.kind === "stop" ? (f.dirTc ? `${f.nameTc} · ${f.dirTc}` : f.nameTc) : `${f.route} 往${f.destTc} · ${f.stopNameTc}`;
 function favActionText(id, suffix) {
-  return (loadFavs().some((f) => f.id === id) ? "移除常用" : "加入常用") + suffix;
+  // v3.2 FATAL fix: this called loadFavs(), which does not exist.
+  // The ReferenceError aborted drawStopList (route stop list blank,
+  // status stuck on 載入即時班次中…, ETA load never started — 85K
+  // screenshot) and renderBoard (favourite 錦駿苑 tap = no response,
+  // because the board header template itself threw before painting).
+  return (loadFavourites().some((f) => f.id === id) ? "移除常用" : "加入常用") + suffix;
+}
+// v3.2: favourites store positional groupIdx/routeIdx, which shift
+// when 更新資料 / data.json rebuilds the index. Re-resolve by the
+// stored names before navigating, so a stale index never opens the
+// wrong stop or silently does nothing.
+function resolveFavStop(f) {
+  const g = GROUPS[f.groupIdx];
+  if (g && g.nameTc === f.nameTc) return g;
+  const sameName = GROUPS.filter((x) => x.nameTc === f.nameTc);
+  if (f.dirTc) {
+    const byDir = sameName.find((x) => groupRoutesText(x) === f.dirTc);
+    if (byDir) return byDir;
+  }
+  return sameName[0] || null;
+}
+function resolveFavRouteStop(f) {
+  const ok = (r) => r && r.route === f.route && r.destTc === f.destTc &&
+    r.stopIdxs.some((si) => STOPS[si].nameTc === f.stopNameTc);
+  let r = ROUTES[f.routeIdx];
+  if (!ok(r)) r = ROUTES.find(ok) || null;
+  if (!r) return null;
+  const seq = r.stopIdxs.findIndex((si) => STOPS[si].nameTc === f.stopNameTc) + 1;
+  return { routeIdx: r.idx, seq: seq || f.seq || 1 };
+}
+function favNotFound(f) {
+  const wrap = showFavModal(`<p class="bold" style="font-size:18px;margin:0">搵唔到呢個常用</p><p class="dim small">${esc(favLabel(f))} 可能已經改名或者取消咗。請移除呢個常用，再重新加入。</p><button type="button" class="wide" id="favok">知道</button>`);
+  wrap.querySelector("#favok").addEventListener("click", () => wrap.remove());
 }
 function favStarHtml(fav) {
   const isFav = loadFavourites().some((f) => f.id === fav.id);
@@ -2211,13 +2244,21 @@ function render() {
   stopRefresh();
   document.querySelectorAll("#tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
   window.scrollTo(0, 0);
-  if (view.name === "route") return renderRouteDetail(view.routeIdx, view.seq, view.backLabel);
-  if (view.name === "board") return renderBoard(view.groupIdx, view.backLabel, view.mapOpen);
-  if (view.name === "place") return renderPlaceNearby(view.placeId);
-  if (view.name === "nearby") return renderNearby(view.groupIdx);
-  if (tab === "search") return renderSearch();
-  if (tab === "plan") return renderPlan();
-  return renderAbout();
+  // v3.2: a render error must never read as "tap = no response"
+  // (the loadFavs fatal). Show an honest error screen with a way back.
+  try {
+    if (view.name === "route") return renderRouteDetail(view.routeIdx, view.seq, view.backLabel);
+    if (view.name === "board") return renderBoard(view.groupIdx, view.backLabel, view.mapOpen);
+    if (view.name === "place") return renderPlaceNearby(view.placeId);
+    if (view.name === "nearby") return renderNearby(view.groupIdx);
+    if (tab === "search") return renderSearch();
+    if (tab === "plan") return renderPlan();
+    return renderAbout();
+  } catch (err) {
+    console.error(err);
+    $app.innerHTML = `<div class="card" role="alert"><p class="bold" style="font-size:18px;margin:0">呢一頁暫時顯示唔到</p><p class="dim small">程式出咗少少問題，唔係冇車。撳下面返搜尋再試；如果成日出現，請更新到最新版本。</p><button type="button" class="btn" id="errback">返回搜尋</button></div>${footerHtml()}`;
+    document.getElementById("errback")?.addEventListener("click", () => { view = { name: "home" }; tab = "search"; render(); });
+  }
 }
 const openRoute = (routeIdx, seq, backLabel, replace) => navigate({ name: "route", routeIdx, seq: seq || null, backLabel: backLabel || "返回" }, null, replace);
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
@@ -2923,7 +2964,7 @@ function favouritesHtml() {
     // v2.8: direction summary derived live from the group (same
     // 往…方向 line as same-name search cards); stored dirTc is only
     // the fallback if the group no longer resolves.
-    const dir = f.kind === "stop" ? ((GROUPS[f.groupIdx] ? groupRoutesText(GROUPS[f.groupIdx]) : "") || f.dirTc || "") : "";
+    const dir = f.kind === "stop" ? (((resolveFavStop(f)) ? groupRoutesText(resolveFavStop(f)) : "") || f.dirTc || "") : "";
     const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
     const main = f.kind === "stop"
       ? `<span class="kindbadge">車站</span><span class="stopname">${esc(f.nameTc)}</span><span class="enname" style="display:block">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim small" style="display:block;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
@@ -2938,14 +2979,15 @@ async function loadFavouriteLive() {
     if (!zone) return;
     try {
       if (f.kind === "route-stop") {
-        const r = ROUTES[f.routeIdx];
+        const target = resolveFavRouteStop(f);
+        const r = target ? ROUTES[target.routeIdx] : null;
         if (!r) { zone.textContent = "搵唔到呢條路線，請移除再加入。"; return; }
-        const res = await liveEtasAtStop(r, STOPS[r.stopIdxs[f.seq - 1]]);
+        const res = await liveEtasAtStop(r, STOPS[r.stopIdxs[target.seq - 1]]);
         const etas = freshEtas(res.etas, Date.now());
         if (!etas.length) { zone.innerHTML = `${esc(res.remarks[0] || serviceLabel(r) || "暫無班次資料")} · 點按查看`; return; }
-        zone.innerHTML = `<span class="accent bold">下一班 · ${countdownText(etas[0].eta, Date.now())}（${clockOf(etas[0].eta)}）${etas[1] ? `<span class="dim" style="font-weight:400"> · 其後 ${clockOf(etas[1].eta)}</span>` : ""}</span>${lastEtaHtml(etas, r, f.seq)}`;
+        zone.innerHTML = `<span class="accent bold">下一班 · ${countdownText(etas[0].eta, Date.now())}（${clockOf(etas[0].eta)}）${etas[1] ? `<span class="dim" style="font-weight:400"> · 其後 ${clockOf(etas[1].eta)}</span>` : ""}</span>${lastEtaHtml(etas, r, target.seq)}`;
       } else {
-        const g = GROUPS[f.groupIdx];
+        const g = resolveFavStop(f);
         if (!g) { zone.textContent = "搵唔到呢個車站，請移除再加入。"; return; }
         const entries = [...groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({ r: ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }))
           .filter((e) => !(e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length));
@@ -2989,8 +3031,13 @@ function renderSearch(keepScroll) {
   $app.querySelectorAll("[data-favopen]").forEach((b) => b.addEventListener("click", () => {
     const f = favs[+b.dataset.favopen];
     if (!f) return;
-    if (f.kind === "stop") openBoard(f.groupIdx, "返回搜尋", true);
-    else openRoute(f.routeIdx, f.seq, "返回搜尋");
+    if (f.kind === "stop") {
+      const g = resolveFavStop(f);
+      if (g) openBoard(g.idx, "返回搜尋", true); else favNotFound(f);
+    } else {
+      const target = resolveFavRouteStop(f);
+      if (target) openRoute(target.routeIdx, target.seq, "返回搜尋"); else favNotFound(f);
+    }
   }));
   bindFavStars(document.getElementById("favzone"), () => renderSearch(true));
   loadFavouriteLive();
@@ -3029,6 +3076,7 @@ function sectionalSummary(r) {
 }
 async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
   const r = ROUTES[routeIdx];
+  if (!r) throw new Error("route not found: " + routeIdx);
   const reverse = ROUTES.find((x) => x !== r && x.src === r.src && x.route === r.route && x.serviceType === r.serviceType && x.bound !== r.bound)
     || ROUTES.find((x) => x !== r && x.src === r.src && x.route === r.route && x.bound !== r.bound);
   const ff = frontFare(r);
@@ -3092,7 +3140,9 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
       if (g) setTimeout(() => openBoard(g.idx, "返回路線", true), 350);
     });
   });
-  drawStopList(r, null, highlightSeq, []);
+  // v3.2: stop list paints immediately from local data; even if
+  // drawing it ever failed, ETA loading still starts (and vice versa).
+  try { drawStopList(r, null, highlightSeq, []); } catch (err) { console.error(err); }
   loadRouteEtas(r, highlightSeq);
   loadNotices().then(() => {
     if (view.name !== "route" || view.routeIdx !== routeIdx) return;
@@ -3122,7 +3172,13 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
     const prev = STOPS[r.stopIdxs[i - 1]], cur = STOPS[si];
     return !(flat(prev.nameTc) === flat(cur.nameTc) && haversineM(prev.lat, prev.lng, cur.lat, cur.lng) <= 100);
   });
-  list.innerHTML = displayIdxs.map((si, di) => {
+  list.innerHTML = displayIdxs.map((si, di) => { try { return drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs); } catch (err) { console.error(err); const s = STOPS[si]; return `<li class="card"><span class="stopname" style="text-decoration:none">${esc(s?.nameTc || "車站")}</span><span class="enname" style="display:block">${esc(s?.nameEn || "")}</span></li>`; } }).join("");
+  list.querySelectorAll("[data-stopgroup]").forEach((b) => b.addEventListener("click", () => {
+    if (b.dataset.stopgroup !== "") openBoard(+b.dataset.stopgroup, "返回路線", true);
+  }));
+  bindFavStars(list, () => drawStopList(r, etaResult, highlightSeq, notices));
+}
+function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs) {
     const seq = r.stopIdxs.indexOf(si, di) + 1, s = STOPS[si];
     const isTerminusStop = displayIdxs.length > 1 && di === displayIdxs.length - 1;
     const alightOnly = isTerminusStop || /落客站/.test(s.nameTc);
@@ -3160,16 +3216,13 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
       ${alightOnly ? "" : `<div style="display:flex;align-items:center;justify-content:flex-end"><span class="dim small">${favActionText(`route-stop|${r.idx}|${g ? g.idx : si}`, "（呢條路線喺呢站）")}</span>${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}</div>`}
       ${countdown}
     </li>`;
-  }).join("");
-  list.querySelectorAll("[data-stopgroup]").forEach((b) => b.addEventListener("click", () => {
-    if (b.dataset.stopgroup !== "") openBoard(+b.dataset.stopgroup, "返回路線", true);
-  }));
-  bindFavStars(list, () => drawStopList(r, etaResult, highlightSeq, notices));
 }
 async function loadRouteEtas(r, highlightSeq, silent) {
   const status = document.getElementById("etastatus");
   if (status && !silent) status.textContent = "載入即時班次中…";
-  const res = await liveRouteEtas(r);
+  let res;
+  try { res = await liveRouteEtas(r); }
+  catch { res = { state: "unavailable", bySeq: new Map() }; } // never stuck on 載入中
   if (view.name !== "route" || view.routeIdx !== r.idx) return;
   drawStopList(r, res, highlightSeq, noticesForRoute(r));
   if (status) status.textContent = res.state === "none" ? "嶼巴冇即時班次資料，請按上方服務時間（時間表）預早到站。"
@@ -3593,6 +3646,7 @@ async function handlePhoto(file) {
 let boardQuery = "", boardCache = null, boardExpanded = false;
 async function renderBoard(groupIdx, backLabel, mapOpen) {
   const g = GROUPS[groupIdx];
+  if (!g) throw new Error("stop not found: " + groupIdx);
   boardQuery = ""; boardExpanded = false; boardCache = null;
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
@@ -3648,6 +3702,10 @@ async function renderBoard(groupIdx, backLabel, mapOpen) {
 async function loadBoard(g, silent) {
   const status = document.getElementById("boardstatus");
   if (status && !silent) status.textContent = "載入即時班次中…";
+  try { await loadBoardInner(g, status); }
+  catch (err) { console.error(err); if (status) status.textContent = "未能載入即時班次（網絡或營辦商數據暫時未能連接），唔代表冇車。撳重新整理再試。"; }
+}
+async function loadBoardInner(g, status) {
   const entries = [...groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({ r: ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }));
   // v2.9: direction ending at this stop = terminus, alighting only.
   // groupRoutes keeps the earliest seq, so circular termini (seq 1)
@@ -3709,6 +3767,11 @@ function boardRowHtml(row, viaTc, g) {
     ${countdown}
   </div>`;
 }
+// v3.2: one bad row must never blank the whole board.
+function safeBoardRowHtml(row, viaTc, g) {
+  try { return boardRowHtml(row, viaTc, g); }
+  catch (err) { console.error(err); return `<div class="card"><span class="routeno">${esc(row.r.route)}</span> <span class="dim small">往${esc(row.r.destTc)} · 呢行暫時顯示唔到</span></div>`; }
+}
 function drawBoard(g, rows) {
   const list = document.getElementById("boardlist");
   if (!list || !rows) return;
@@ -3744,11 +3807,11 @@ function drawBoard(g, rows) {
     ${searching
       ? `<p class="dim small">搵到 ${matched.length} 個方向${noBus.length ? `，${noBus.length} 個方向暫無班次／不設服務（已喺下面展開）` : ""}</p>`
       : `<p class="dim small">共 ${new Set(matched.map((x) => `${x.row.r.co}|${x.row.r.route}`)).size} 條路線 · ${matched.length} 個方向 · 即時班次 ${live.length} 個方向${terminus.length ? ` · 終點站 ${terminus.length} 個方向` : ""}${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 個方向` : ""}</p>`}
-    ${live.map((x) => boardRowHtml(x.row, x.m.via, g)).join("")}
+    ${live.map((x) => safeBoardRowHtml(x.row, x.m.via, g)).join("")}
     ${terminus.length ? `<div class="card"><p class="dim small bold" style="margin:0">終點站（${terminus.length} 個方向）</p>${terminus.map((x) => `<button class="tapblock" data-route="${x.row.r.idx}" data-seq="${x.row.seq}" aria-label="路線 ${esc(x.row.r.route)} 往 ${esc(x.row.r.destTc)}，終點站，查看沿途車站" style="padding:4px 0"><span class="routeno" style="font-size:16px">${esc(x.row.r.route)}</span> <span class="dim small">往${esc(x.row.r.destTc)}方向：終點站</span></button>`).join("")}</div>` : ""}
     ${noBus.length ? (searching
-      ? `<h2>暫無班次 / 今日不設服務（符合搜尋 ${noBus.length} 條）</h2>` + noBus.map((x) => boardRowHtml(x.row, x.m.via, g)).join("")
-      : `<div class="card"><button class="collapsehead" id="expandnobus" aria-expanded="${boardExpanded}" aria-label="暫無班次或今日不設服務的路線，共 ${noBus.length} 條，${boardExpanded ? "收起" : "展開"}"><span>暫無班次 / 今日不設服務（${noBus.length} 條）</span><span class="expandlabel">${boardExpanded ? "收起 ▴" : "展開 ▾"}</span></button><div id="nobuslist" style="display:${boardExpanded ? "block" : "none"}">${boardExpanded ? noBus.map((x) => boardRowHtml(x.row, x.m.via, g)).join("") : ""}</div></div>`)
+      ? `<h2>暫無班次 / 今日不設服務（符合搜尋 ${noBus.length} 條）</h2>` + noBus.map((x) => safeBoardRowHtml(x.row, x.m.via, g)).join("")
+      : `<div class="card"><button class="collapsehead" id="expandnobus" aria-expanded="${boardExpanded}" aria-label="暫無班次或今日不設服務的路線，共 ${noBus.length} 條，${boardExpanded ? "收起" : "展開"}"><span>暫無班次 / 今日不設服務（${noBus.length} 條）</span><span class="expandlabel">${boardExpanded ? "收起 ▴" : "展開 ▾"}</span></button><div id="nobuslist" style="display:${boardExpanded ? "block" : "none"}">${boardExpanded ? noBus.map((x) => safeBoardRowHtml(x.row, x.m.via, g)).join("") : ""}</div></div>`)
     : ""}
     ${!matched.length ? `<p class="dim">冇路線符合「${esc(q)}」。</p>` : ""}`;
   bindRouteCards(list, "返回車站");
@@ -5036,6 +5099,7 @@ function renderAbout() {
       "附近車站：喺「搜尋」頁撳「📍 附近車站」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
       "v3.0：行程規劃唔會再建議同路線轉車（例如 43X 轉 43X），終點站可以正常上落車，轉車最少預留 2 分鐘緩衝，最快按真正到達時間排序；特別班次合併成一張卡並寫明，終點站只標「終點站」，過時或重複班次唔會再顯示。",
       "v3.1：城巴路線（例如 720）車站清單即時顯示，班次載入有時限、部分載入會標明並自動更新；720 唔再誤標循環線，目的地按實際尾站顯示。85K 等尾站重複嘅路線車費正常顯示，冇分段資料嘅程數以「上限估算 ≤」顯示唔再車費不詳。行程規劃會剔除被其他方案全面比下去同重複嘅方案，搜尋結果過時會警告；嶼巴顯示時間表服務時間；網站有新版時會提示更新。",
+      "v3.2：修復路線沿途車站清單空白同撳常用車站冇反應（同一個程式錯誤）；車站清單即時顯示，班次載入失敗會標明唔會無限載入；常用喺資料更新後會自動對返正確車站；網站偵測到新版本會提示更新。",
       "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。「最快」按連等車總時間排，轉車方案快過直達就會排前。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色；轉排序唔會變走已揀嘅方案。",
       "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
       "服務時間：午夜後嘅特別班次會計入前一日服務，寫成「05:30–00:00（特別班次至 01:05）」咁；頭班車／尾班車標籤按真正首尾班次，特別班次開出之後先係尾班車。",
@@ -5137,31 +5201,59 @@ history.replaceState({ tab, view }, "");
 render();
 loadWeather();
 loadNotices(); // prefetch TD notices in background, like the space
-// v3.1 stale-cache update prompt: GitHub Pages / iOS Home Screen can
-// serve the previous index.html after a deploy (v2.9 shown after v3.0
-// shipped). A HEAD check compares ETag/Last-Modified with the stored
-// value; a change shows a tappable prompt that reloads cache-busted.
-// First visit just records the value. File:// and offline skip it.
-(async function checkForNewVersion() {
-  try {
-    if (!/^https?:$/.test(location.protocol)) return;
-    const res = await fetch(location.pathname, { method: "HEAD", cache: "no-store" });
-    if (!res.ok) return;
-    const tag = res.headers.get("etag") || res.headers.get("last-modified") || "";
-    if (!tag) return;
-    const stored = localStorage.getItem("hkbus-page-tag");
-    localStorage.setItem("hkbus-page-tag", tag);
-    if (!stored || stored === tag) return;
-    const bar = document.createElement("div");
-    bar.setAttribute("role", "alert");
-    bar.style.cssText = "position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1500;max-width:448px;margin:0 auto;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:12px 16px;font-size:14px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center";
-    bar.innerHTML = `<span style="flex:1">網站有新版本，撳「更新」載入最新版（而家顯示緊 ${esc(APP_VERSION_LABEL)}）。</span><button type="button" id="versionupdatebtn" style="background:var(--accent);color:var(--on-accent);border-radius:10px;padding:10px 16px;font-weight:800;min-height:44px">更新</button><button type="button" id="versiondismissbtn" aria-label="關閉更新提示" style="padding:10px;font-weight:800;color:var(--dim)">✕</button>`;
-    document.body.appendChild(bar);
-    document.getElementById("versionupdatebtn")?.addEventListener("click", () => {
-      location.replace(`${location.pathname}?v=${Date.now()}`);
-    });
-    document.getElementById("versiondismissbtn")?.addEventListener("click", () => bar.remove());
-  } catch { /* offline / no HEAD support: stay silent */ }
+// v3.2 stale-cache update prompt. v3.1 root cause: it HEAD-checked
+// the server ETag and stored that NEW tag immediately — on a phone
+// still running the cached old page, the stored value already equalled
+// the server's, so the prompt could never fire. Fix: compare the
+// version actually running (APP_VERSION) with the version in the
+// server copy of this page (hkbus-version meta near the top, fetched
+// with a Range request so the 2.6 MB file is not downloaded; full
+// fetch + APP_VERSION parse as fallback). Prompt whenever the server
+// copy is newer; dismissing only silences this session. Checked on
+// load and whenever the page becomes visible again (Home Screen app
+// resumed after a deploy). File:// and offline skip silently.
+(function versionUpdatePrompt() {
+  if (!/^https?:$/.test(location.protocol)) return;
+  try { localStorage.removeItem("hkbus-page-tag"); } catch { /* ignore */ }
+  const verNum = (v) => { const m = /^v(\d+)\.(\d+)$/.exec(v || ""); return m ? (+m[1]) * 1000 + (+m[2]) : null; };
+  let checking = false;
+  async function serverVersion() {
+    try {
+      const res = await fetch(location.pathname, { cache: "no-store", headers: { Range: "bytes=0-8191" } });
+      if (!res.ok) return null;
+      const head = await res.text();
+      const meta = /name="hkbus-version" content="(v[\d.]+)"/.exec(head);
+      if (meta) return meta[1];
+      if (res.status === 206) return null; // range honoured but no meta: pre-v3.2 server copy, not newer
+      const m = /const APP_VERSION = "(v[\d.]+)"/.exec(head);
+      return m ? m[1] : null;
+    } catch { return null; }
+  }
+  async function check() {
+    if (checking || document.getElementById("versionbar")) return;
+    checking = true;
+    try {
+      const server = await serverVersion();
+      const mine = verNum(APP_VERSION), theirs = verNum(server);
+      if (server == null || mine == null || theirs == null || theirs <= mine) return;
+      try { if (sessionStorage.getItem("hkbus-version-dismissed") === server) return; } catch { /* ignore */ }
+      const bar = document.createElement("div");
+      bar.id = "versionbar";
+      bar.setAttribute("role", "alert");
+      bar.style.cssText = "position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1500;max-width:448px;margin:0 auto;background:var(--surface);border:1px solid var(--accent);border-radius:14px;padding:12px 16px;font-size:14px;font-weight:700;box-shadow:0 8px 24px rgba(0,0,0,.5);display:flex;gap:10px;align-items:center";
+      bar.innerHTML = `<span style="flex:1">網站有新版本 ${esc(server)}，撳「更新」載入最新版（而家顯示緊 ${esc(APP_VERSION_LABEL)}）。</span><button type="button" id="versionupdatebtn" style="background:var(--accent);color:var(--on-accent);border-radius:10px;padding:10px 16px;font-weight:800;min-height:44px">更新</button><button type="button" id="versiondismissbtn" aria-label="關閉更新提示" style="padding:10px;font-weight:800;color:var(--dim)">✕</button>`;
+      document.body.appendChild(bar);
+      document.getElementById("versionupdatebtn")?.addEventListener("click", () => {
+        location.replace(`${location.pathname}?v=${Date.now()}`);
+      });
+      document.getElementById("versiondismissbtn")?.addEventListener("click", () => {
+        try { sessionStorage.setItem("hkbus-version-dismissed", server); } catch { /* ignore */ }
+        bar.remove();
+      });
+    } finally { checking = false; }
+  }
+  check();
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
 })();
 
 </script>
