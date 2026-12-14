@@ -26,7 +26,8 @@ if (!validDataShape(base)) {
 console.log(`base: data.json builtAt=${base.builtAt} routes=${base.routes.length} stops=${base.stops.length}`);
 
 const result = await rebuildDataFromOfficial(base, (t) => console.log(t), {
-  headers: { "user-agent": "hk-bus-data-builder/4.0 (GitHub Actions; official open data)" },
+  headers: { "user-agent": "hk-bus-data-builder/4.2 (GitHub Actions; official open data)" },
+  enrichTdXml: true,
 });
 
 writeFileSync(DATA_JSON, JSON.stringify(result.data));
@@ -34,5 +35,6 @@ console.log(
   `data.json written: builtAt=${result.data.builtAt} routes=${result.routeCount} stops=${result.stopCount}`
   + ` updatedSeqs=${result.updatedSeqs} addedRoutes=${result.addedRoutes}`
   + ` kmbSeq=${result.kmbSeqUpdated} nlb=${result.nlbUpdated} ctb=${result.ctbUpdated}`
+  + ` tdFares=${result.tdEnrichedFares} tdTimes=${result.tdEnrichedTimes}`
   + (result.partialNote ? ` partial: ${result.partialNote}` : " full update"),
 );

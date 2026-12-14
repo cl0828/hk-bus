@@ -535,9 +535,9 @@ async function resolveCandidateWalks(batch) {
   return feasible;
 }
 
-async function pickDeparture(r, boardStopIdx, ready, now) {
+export async function pickDeparture(r, boardStopIdx, ready, now) {
   const ms = ready.getTime();
-  if (r.src !== "nlb" && ms >= now.getTime() - 10 * 60000 && ms <= now.getTime() + 150 * 60000) {
+  if (ms >= now.getTime() - 10 * 60000 && ms <= now.getTime() + 150 * 60000) {
     const res = await liveEtasAtStop(r, store.STOPS[boardStopIdx]);
     for (let i = 0; i < res.etas.length; i++) {
       const t = Date.parse(res.etas[i].eta);

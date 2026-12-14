@@ -1,5 +1,5 @@
-// Shared constants for Hong Kong Bus Routes (v4.1)
-export const APP_VERSION = "v4.1";
+// Shared constants for Hong Kong Bus Routes (v4.2)
+export const APP_VERSION = "v4.2";
 export const APP_VERSION_DATE = "2026-12-14";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 

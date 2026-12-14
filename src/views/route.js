@@ -58,7 +58,7 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
       ${mark ? `<div class="accent bold small" style="margin-top:3px">🚌 ${seq === 1 ? `下一班車在此站開出 · 預計 ${clockOf(mark.eta)}` : (isArrivingEta(mark.eta, nowMs) ? "巴士即將到站" : `巴士正前往此站 · 預計 ${clockOf(mark.eta)} 到站`)}</div>` : ""}
     </div></div>
     ${first ? `<div style="padding-left:82px">${clocksHtml(etas, r, seq)}</div>` : ""}
-    <div style="display:flex;align-items:center;justify-content:flex-end"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">👁 喺呢站落車提醒（只畫面，冇聲）</button></div>
+    <div style="display:flex;align-items:center;justify-content:flex-end;margin-top:8px"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">落車提醒</button></div>
     ${countdown}
   </li>`;
 }
@@ -134,7 +134,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     <div id="routemap"></div>
     ${etaStatusHtml("etastatus")}
     <ol id="stoplist" style="list-style:none;margin:8px 0;padding:0"></ol>
-    <p class="dim small">即時班次每 45 秒自動更新。🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。嶼巴未有提供即時到站時間。</p>
+    <p class="dim small">即時班次每 45 秒自動更新。🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。</p>
     ${footerHtml()}`;
 
   document.getElementById("back").addEventListener("click", goBack);

@@ -5,10 +5,10 @@ import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites
 import { addLocListener, drawMap, locGuidanceHtml, startLocWatch } from "../map.js";
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { bindLiveSearch, bindRouteCards, searchFieldHtml } from "../search.js";
-import { lastEtaHtml, peakNowBanner, serviceLabel, serviceOn } from "../services.js";
+import { lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
 import { goBack, navigate, openBoard, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { effTotalStops, groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, flat, fmtMin, freshEtas, hktNow, isArrivingEta, mapLimit, specialLabel } from "../utils.js";
+import { clockOf, coChips, countdownText, esc, flat, freshEtas, isArrivingEta, mapLimit, specialLabel } from "../utils.js";
 import { footerHtml } from "./about.js";
 import { runPlan } from "./plan.js";
 
@@ -20,14 +20,7 @@ function boardRowHtml(row, viaTc, g) {
   const diversion = notices.find((n) => n.kind === "diversion" && n.status === "active");
   const fresh = freshEtas(row.eta.etas, nowMs);
   const first = susp ? null : fresh[0];
-  const nlbLabel = r.src === "nlb"
-    ? (() => {
-        const todays = serviceOn(r, hktNow().serviceDay);
-        if (!todays.length) return serviceLabel(r);
-        return `嶼巴冇即時班次 · 時間表 ${fmtMin(Math.min(...todays.map((x) => x.first)))}–${fmtMin(Math.max(...todays.map((x) => x.specialLast ?? x.last)))}（總站開出）`;
-      })()
-    : null;
-  const longLabel = nlbLabel || (!first && !susp && r.src !== "nlb" && row.eta.ok ? (row.eta.remarks[0] || serviceLabel(r)) : null);
+  const longLabel = !first && !susp && row.eta.ok ? (row.eta.remarks[0] || serviceLabel(r)) : null;
   const fare = boardingFare(r, row.seq);
   const fareIsFull = fare == null && r.fare != null && r.fare > 0;
   const fareVal = fare != null && fare > 0 ? fare : r.fare != null && r.fare > 0 ? r.fare : null;
@@ -36,7 +29,7 @@ function boardRowHtml(row, viaTc, g) {
 
   let countdown;
   if (susp) countdown = `<div class="countdown none">此站暫停使用</div>`;
-  else if (r.src === "nlb") countdown = `<div class="countdown none">未有即時班次資料</div>`;
+  else if (row.eta.none) countdown = `<div class="countdown none">未有即時班次資料</div>`;
   else if (!row.eta.ok) countdown = `<div class="countdown none">未能載入班次</div>`;
   else if (first) countdown = `<div class="countdown">${countdownText(first.eta, nowMs)}</div>`;
   else countdown = `<div class="countdown none">${longLabel && longLabel.length > 8 ? "暫無班次" : esc(longLabel || "暫無班次")}</div>`;
@@ -195,7 +188,6 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
     ${etaStatusHtml("boardstatus", 30)}
     <div class="searchrow">${searchFieldHtml("bq", "搜尋此站路線：編號或地點，例如 43X、尖沙咀", "", "搜尋此站路線")}</div>
     <div id="boardlist"></div>
-    <p class="dim small">嶼巴暫未提供即時班次。</p>
     ${footerHtml()}`;
 
   document.getElementById("back").addEventListener("click", goBack);
@@ -207,6 +199,7 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
     const ep = { type: "group", idx: g.idx };
     if (side === "from") { state.planFrom = ep; state.planFromText = g.nameTc; }
     else { state.planTo = ep; state.planToText = g.nameTc; }
+    state.planSubMode = "auto";
     state.planError = "";
     if (!(state.planFrom && state.planTo)) state.planResult = null;
     navigate({ name: "home" }, "plan");

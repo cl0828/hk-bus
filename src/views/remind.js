@@ -113,7 +113,7 @@ export function renderAlight($app) {
         const seq = i + 1;
         return `<button class="card tapblock" data-alightstop="${seq}" aria-pressed="${state.alightSeqSel === seq}" aria-label="選擇落車站 ${esc(st.nameTc)}" style="padding:10px 14px;${state.alightSeqSel === seq ? "background:var(--accent);color:var(--on-accent);font-weight:800" : ""}">${seq}. ${esc(st.nameTc)} <span class="dim small">${esc(st.nameEn)}</span></button>`;
       }).join("")}</div>` : ""}
-    <button class="btn" id="alightstart" ${r && state.alightSeqSel ? "" : "disabled"} aria-label="開始落車提醒" style="width:100%;justify-content:center;padding:18px;font-size:20px;margin-top:14px;${r && state.alightSeqSel ? "" : "opacity:.4"}">👁 開始提醒（只畫面，冇聲）${r && state.alightSeqSel ? `（${esc(store.STOPS[r.stopIdxs[state.alightSeqSel - 1]].nameTc)} 落車）` : ""}</button>
+    <button class="btn" id="alightstart" ${r && state.alightSeqSel ? "" : "disabled"} aria-label="開始落車提醒" style="width:100%;justify-content:center;padding:18px;font-size:20px;margin-top:14px;${r && state.alightSeqSel ? "" : "opacity:.4"}">▶ 開始提醒${r && state.alightSeqSel ? ` · ${esc(store.STOPS[r.stopIdxs[state.alightSeqSel - 1]].nameTc)}` : ""}</button>
     ${footerHtml()}`;
 
   const bindAlightRouteButtons = () => {

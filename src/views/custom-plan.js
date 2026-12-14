@@ -1,0 +1,511 @@
+// Custom Transfer Planner UI (行程規劃 → 自訂轉車)
+import {
+  computeCustomTransfer,
+  connectingRoutesAtGroup,
+  downstreamGroupsForRoutes,
+  interchangeCandidatesAfter,
+  MAX_CUSTOM_LEG_ROUTES,
+} from "../custom-planner.js";
+import { bindFareChips, convertFare, fareChipRowHtml } from "../fares.js";
+import { defaultPlanTime } from "../planner.js";
+import { bindLiveSearch, bindRouteCards, searchFieldHtml, searchRoutes } from "../search.js";
+import { peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
+import { setRefreshTimer, state, triggerRender } from "../state.js";
+import { store } from "../store.js";
+import { clockOf, coChips, countdownText, esc, parseHktDateTimeLocal } from "../utils.js";
+import { footerHtml } from "./about.js";
+
+function basisTag(basis) {
+  return basis === "live" ? "即時班次" : "時間表預估";
+}
+
+function convertedOptionFare(opt, r1) {
+  const legs = [
+    { fare: opt.fare1?.fare, route: r1.route, co: r1.co },
+    { fare: opt.leg2?.fare?.fare, route: opt.leg2?.r.route, co: opt.leg2?.r.co },
+    ...(opt.leg3 ? [{ fare: opt.leg3.fare?.fare, route: opt.leg3.r.route, co: opt.leg3.r.co }] : []),
+  ];
+  if (legs.some((l) => l.fare == null)) return null;
+  const total = legs.reduce((sum, l) => sum + convertFare(l.fare, l.route, l.co), 0);
+  return Math.round(total * 10) / 10;
+}
+
+function customTripCardHtml(trip, idx, meta, nowMs) {
+  const r1 = meta.r1;
+  const best = trip.best;
+  const countTxt = trip.dep1.getTime() >= nowMs - 60000 && trip.dep1.getTime() <= nowMs + 150 * 60000
+    ? countdownText(trip.dep1.toISOString(), nowMs)
+    : null;
+
+  if (!best) {
+    return `<div class="card">
+      <div class="planhead">
+        <span class="times"><span class="routeno" style="font-size:20px">${esc(r1.route)}</span> ${clockOf(trip.dep1)} 開出</span>
+        ${countTxt ? `<span class="accent bold">${esc(countTxt)}</span>` : ""}
+      </div>
+      <p class="dim small" style="margin:4px 0">${esc(meta.board1NameTc)} 上車（${basisTag(trip.basis1)}） → 預計 ${clockOf(trip.arr1)} 到「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）</p>
+      <p class="small warn-text bold" style="margin:6px 0 0">到達「${esc(meta.ic1NameTc)}」後 2 小時內暫無已選路線可接駁（可能已過尾班車或當日無服務）。</p>
+    </div>`;
+  }
+
+  const fareVal = convertedOptionFare(best, r1);
+  const bestRouteChain = best.leg3
+    ? `${r1.route} → ${best.leg2.r.route} → ${best.leg3.r.route}`
+    : `${r1.route} → ${best.leg2.r.route}`;
+
+  const leg2WaitBadge = best.leg2.tight
+    ? `<span class="tag amber">⚠️ 轉車緊迫 · 等約 ${best.leg2.waitMin} 分鐘</span>`
+    : `<span class="tag green">等約 ${best.leg2.waitMin} 分鐘</span>`;
+  const leg3WaitBadge = best.leg3
+    ? (best.leg3.tight
+        ? `<span class="tag amber">⚠️ 第 2 次轉車緊迫 · 等約 ${best.leg3.waitMin} 分鐘</span>`
+        : `<span class="tag green">第 2 次轉車等約 ${best.leg3.waitMin} 分鐘</span>`)
+    : "";
+
+  return `<div class="card">
+    <div style="margin-bottom:4px">
+      <span class="tag accent">第 ${idx + 1} 班 ${esc(r1.route)}</span>
+      ${countTxt ? `<span class="tag">${esc(countTxt)}</span>` : ""}
+      ${best.late ? `<span class="tag red">未能準時到達</span>` : ""}
+    </div>
+    <div class="planhead">
+      <span class="times">${clockOf(trip.dep1)}${best.arrFinal ? ` → ${clockOf(best.arrFinal)}` : ""}</span>
+      ${fareVal != null ? `<span class="fare">$${fareVal.toFixed(1)}</span>` : ""}
+    </div>
+    <p class="small" style="margin:4px 0">
+      <button data-route="${r1.idx}" style="min-height:0"><span class="routeno" style="font-size:16px">${esc(r1.route)}</span></button>${coChips(r1.cos)}
+      <span class="dim">${clockOf(trip.dep1)} 由「${esc(meta.board1NameTc)}」開出（${basisTag(trip.basis1)}${trip.rmk1 ? ` · ${esc(trip.rmk1)}` : ""}）</span>
+      <span class="dim" style="display:block">預計 ${clockOf(trip.arr1)} 到達「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）</span>
+    </p>
+
+    <div class="custom-best">
+      <div style="margin-bottom:4px"><span class="bold accent">🏆 最佳接駁：${esc(bestRouteChain)}</span></div>
+      <div class="leg" style="margin:6px 0">
+        <div>
+          <button data-route="${best.leg2.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg2.r.route)}</span></button>${coChips(best.leg2.r.cos)}
+          <span class="bold">${clockOf(best.leg2.dep)} 開出</span>
+          <span class="dim small">（${basisTag(best.leg2.basis)}${best.leg2.rmk ? ` · ${esc(best.leg2.rmk)}` : ""}）</span>
+        </div>
+        <div style="margin-top:4px">${leg2WaitBadge}${best.leg2.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg2.walkM} 米（${best.leg2.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
+        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg2.r.destTc)}${best.leg2.arr ? ` · 預計 ${clockOf(best.leg2.arr)} 到「${esc(meta.ic2NameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : best.arrFinal && !best.leg3 ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : ""}</div>
+        ${best.leg2.backup ? `<div class="dim small">後備下一班 ${esc(best.leg2.r.route)}：${clockOf(best.leg2.backup.dep)}（+${Math.max(1, Math.round((best.leg2.backup.dep.getTime() - best.leg2.dep.getTime()) / 60000))} 分鐘）</div>` : ""}
+      </div>
+      ${best.leg3 ? `<div class="leg" style="margin:8px 0 2px;border-left-color:#38bdf8">
+        <div>
+          <button data-route="${best.leg3.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg3.r.route)}</span></button>${coChips(best.leg3.r.cos)}
+          <span class="bold">${clockOf(best.leg3.dep)} 開出</span>
+          <span class="dim small">（${basisTag(best.leg3.basis)}${best.leg3.rmk ? ` · ${esc(best.leg3.rmk)}` : ""}）</span>
+        </div>
+        <div style="margin-top:4px">${leg3WaitBadge}${best.leg3.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg3.walkM} 米（${best.leg3.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
+        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg3.r.destTc)}${best.arrFinal ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg3.rideMin} 分鐘）` : ""}</div>
+        ${best.leg3.backup ? `<div class="dim small">後備下一班 ${esc(best.leg3.r.route)}：${clockOf(best.leg3.backup.dep)}（+${Math.max(1, Math.round((best.leg3.backup.dep.getTime() - best.leg3.dep.getTime()) / 60000))} 分鐘）</div>` : ""}
+      </div>` : ""}
+      ${best.totalMin != null ? `<p class="small bold" style="margin:6px 0 0">全程合共約 ${best.totalMin} 分鐘（轉車總計等約 ${best.totalWaitMin} 分鐘）</p>` : ""}
+      ${best.bbiNote ? `<p class="dim small" style="margin:4px 0 0">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公布為準。</p>` : ""}
+    </div>
+
+    ${trip.alternatives.length ? `<div class="custom-alts">
+      <p class="dim small bold" style="margin:0 0 4px">其他已選候選路線</p>
+      ${trip.alternatives.map((alt) => {
+        const label = alt.leg3 ? `${alt.leg2.r.route} → ${alt.leg3.r.route}` : alt.leg2.r.route;
+        const fAlt = convertedOptionFare(alt, r1);
+        return `<div class="custom-alt-row">
+          <span class="bold accent">${esc(label)}</span>
+          <span>${clockOf(alt.leg2.dep)} 開出${alt.leg3 ? ` → ${clockOf(alt.leg3.dep)}` : ""}</span>
+          <span class="dim">等約 ${alt.totalWaitMin} 分鐘</span>
+          ${alt.arrFinal ? `<span class="dim">→ ${clockOf(alt.arrFinal)} 到</span>` : ""}
+          ${fAlt != null ? `<span class="dim">$${fAlt.toFixed(1)}</span>` : ""}
+        </div>`;
+      }).join("")}
+    </div>` : ""}
+  </div>`;
+}
+
+function customResultsHtml() {
+  const cp = state.customPlan;
+  if (cp.pending) {
+    return `<p class="dim small" style="text-align:center" role="status">正在查詢即時班次及計算轉車時間…</p>`;
+  }
+  if (cp.error) return `<p class="err" role="alert">${esc(cp.error)}</p>`;
+  if (!cp.result) return "";
+  if (cp.result.error) return `<p class="err" role="alert">${esc(cp.result.error)}</p>`;
+  if (cp.result.messageTc) return `<p class="card bold" role="status">${esc(cp.result.messageTc)}</p>`;
+  const nowMs = Date.now();
+  return `
+    ${fareChipRowHtml()}
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
+      <span class="dim small">已計算（${clockOf(new Date(cp.result.evaluatedAt))}）${cp.mode === "now" ? " · 每 30 秒自動更新" : ""}</span>
+      <button type="button" class="refreshbtn" id="customrefresh" aria-label="重新計算轉車班次">↻ 重新整理</button>
+    </div>
+    ${cp.result.trips.map((t, i) => customTripCardHtml(t, i, cp.result.meta, nowMs)).join("")}
+    <p class="dim small">車程時間按運輸署資料及站距估算（繁忙時段調高約 18%），接駁班次優先採用即時到站時間，較後時段以時間表估算。</p>`;
+}
+
+export async function runCustomPlan(silent = false) {
+  const cp = state.customPlan;
+  const ready = cp.leg1RouteIdx != null
+    && cp.leg1BoardSeq != null
+    && cp.interchange1GroupIdx != null
+    && cp.leg2RouteIdxs.length > 0
+    && (!cp.useLeg3 || (cp.interchange2GroupIdx != null && cp.leg3RouteIdxs.length > 0));
+  if (!ready) {
+    cp.result = null;
+    cp.error = "";
+    const z = document.getElementById("customresults");
+    if (z) z.innerHTML = "";
+    return;
+  }
+  if (cp.mode !== "now") {
+    const when = parseHktDateTimeLocal(cp.timeVal);
+    if (Number.isNaN(when.getTime())) {
+      cp.error = "時間格式不正確，請重新選擇時間。";
+      updateCustomResultsZone();
+      return;
+    }
+  }
+  const seq = ++cp.runSeq;
+  cp.error = "";
+  if (!silent) {
+    cp.pending = true;
+    updateCustomResultsZone();
+  }
+  try {
+    const res = await computeCustomTransfer(cp);
+    if (seq !== cp.runSeq) return;
+    cp.result = res;
+  } catch (err) {
+    console.error(err);
+    if (seq === cp.runSeq) cp.error = "計算失敗，請稍後再試。";
+  } finally {
+    if (seq === cp.runSeq) {
+      cp.pending = false;
+      updateCustomResultsZone();
+    }
+  }
+}
+
+function updateCustomResultsZone() {
+  const z = document.getElementById("customresults");
+  if (!z) return;
+  z.innerHTML = customResultsHtml();
+  bindFareChips(() => updateCustomResultsZone());
+  bindRouteCards(z, "返回自訂轉車");
+  document.getElementById("customrefresh")?.addEventListener("click", () => runCustomPlan(false));
+}
+
+function connectingPickerListHtml(groupIdx, selectedIdxs, excludeRouteNos, query, legNum) {
+  if (groupIdx == null) return "";
+  const all = connectingRoutesAtGroup(groupIdx, excludeRouteNos, query);
+  const selectedSet = new Set(selectedIdxs);
+  const visible = all.filter((x) => !selectedSet.has(x.routeIdx)).slice(0, query.trim() ? 16 : 10);
+  if (!visible.length) {
+    return query.trim()
+      ? `<p class="dim small">此轉車站搵唔到符合「${esc(query)}」嘅路線。</p>`
+      : `<p class="dim small">已無其他可選路線。</p>`;
+  }
+  const maxReached = selectedIdxs.length >= MAX_CUSTOM_LEG_ROUTES;
+  return `${!query.trim() ? `<p class="dim small" style="margin:4px 0">此轉車站熱門／可接駁路線（點按加入，最多 ${MAX_CUSTOM_LEG_ROUTES} 條）：</p>` : ""}
+    <div class="picklist">${visible.map((x) => `<button type="button" data-addleg="${legNum}" data-ri="${x.routeIdx}" ${maxReached ? "disabled" : ""} style="${maxReached ? "opacity:.45" : ""}">
+      <span class="routeno" style="font-size:17px">${esc(x.r.route)}</span>${coChips(x.r.cos)}
+      <span class="bold">往 ${esc(x.r.destTc)}</span>
+      ${x.viaTc ? `<span class="accent small bold"> · 經 ${esc(x.viaTc)}</span>` : ""}
+      ${x.walkM > 0 ? `<span class="dim small" style="display:block">🚶 需步行約 ${x.walkM} 米轉乘</span>` : ""}
+    </button>`).join("")}</div>`;
+}
+
+export function renderCustomPlan($app, subModeToggleHtml) {
+  const cp = state.customPlan;
+  if (!cp.timeVal) cp.timeVal = defaultPlanTime();
+
+  const r1 = cp.leg1RouteIdx != null ? store.ROUTES[cp.leg1RouteIdx] : null;
+  const leg1Hits = !r1 && cp.leg1Query.trim() ? searchRoutes(cp.leg1Query).slice(0, 12) : [];
+  const ic1Cands = r1 && cp.leg1BoardSeq ? interchangeCandidatesAfter(r1.idx, cp.leg1BoardSeq) : { hubs: [], all: [] };
+  const ic1Group = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
+
+  const leg2Routes = cp.leg2RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
+  const ic2Cands = cp.useLeg3 && ic1Group && leg2Routes.length
+    ? downstreamGroupsForRoutes(cp.leg2RouteIdxs, cp.interchange1GroupIdx)
+    : { hubs: [], all: [] };
+  const ic2Group = cp.interchange2GroupIdx != null ? store.GROUPS[cp.interchange2GroupIdx] : null;
+  const leg3Routes = cp.leg3RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
+
+  // Optional final alighting stop list based on last active leg
+  const finalLegIdxs = cp.useLeg3 ? cp.leg3RouteIdxs : cp.leg2RouteIdxs;
+  const lastIcGroupIdx = cp.useLeg3 ? cp.interchange2GroupIdx : cp.interchange1GroupIdx;
+  const finalAlightCands = finalLegIdxs.length && lastIcGroupIdx != null
+    ? downstreamGroupsForRoutes(finalLegIdxs, lastIcGroupIdx)
+    : { hubs: [], all: [] };
+
+  const peakLabel = cp.mode === "now" ? null : peakInputLabel(cp.timeVal);
+  const peakHeading = peakLabel ? `${cp.mode === "leave" ? "出發時間" : "到達時間"} ${peakLabel} 屬繁忙時段` : null;
+
+  $app.innerHTML = `
+    ${peakNowBanner()}
+    ${subModeToggleHtml}
+    <h2>自訂轉車時間計算</h2>
+    <p class="dim small">自選第 1 程路線、轉車站及第 2／3 程候選路線（每程最多揀 ${MAX_CUSTOM_LEG_ROUTES} 條），系統會自動比較所有候選路線嘅即時班次，話你知搭邊班車、轉車等幾耐。</p>
+
+    <div class="card">
+      <div class="dim small bold">1. 第 1 程路線及上車站</div>
+      ${r1 ? `
+        <div style="display:flex;align-items:center;gap:10px;margin:6px 0">
+          <div style="flex:1;min-width:0">
+            <span class="routeno" style="font-size:20px">${esc(r1.route)}</span>${coChips(r1.cos)}
+            <div class="bold small">${esc(r1.origTc)} → ${esc(r1.destTc)}</div>
+          </div>
+          <button type="button" class="btn2" id="c-leg1-clear">更改</button>
+        </div>
+        <label class="dim small bold" for="c-board1" style="display:block;margin-top:8px">上車站</label>
+        <select id="c-board1" class="fullselect" aria-label="選擇第 1 程上車站">
+          ${r1.stopIdxs.slice(0, -1).map((si, i) => `<option value="${i + 1}" ${cp.leg1BoardSeq === i + 1 ? "selected" : ""}>${i + 1}. ${esc(store.STOPS[si].nameTc)}</option>`).join("")}
+        </select>
+      ` : `
+        <div class="searchrow" style="margin:8px 0 0">${searchFieldHtml("c-leg1-q", "輸入第 1 程路線（例如 89C、43X）", cp.leg1Query, "搜尋第 1 程路線")}</div>
+        <div id="c-leg1-list" class="picklist">${leg1Hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("")}</div>
+      `}
+    </div>
+
+    ${r1 && cp.leg1BoardSeq ? `<div class="card">
+      <div class="dim small bold">2. 轉車站 1（${esc(r1.route)} 沿途落車轉乘）</div>
+      ${ic1Cands.hubs.length ? `<div class="chips" style="margin:8px 0 4px">${ic1Cands.hubs.slice(0, 6).map((h) => `<button type="button" class="chip" data-pickic1="${h.groupIdx}" style="${cp.interchange1GroupIdx === h.groupIdx ? "border-color:var(--accent);color:var(--accent)" : ""}">${esc(h.nameTc)}</button>`).join("")}</div>` : ""}
+      <select id="c-ic1" class="fullselect" aria-label="選擇轉車站 1">
+        <option value="">— 請選擇轉車站 —</option>
+        ${ic1Cands.all.map((s) => `<option value="${s.groupIdx}" ${cp.interchange1GroupIdx === s.groupIdx ? "selected" : ""}>${s.seq}. ${esc(s.nameTc)}${s.isHub ? " ★" : ""}</option>`).join("")}
+      </select>
+    </div>` : ""}
+
+    ${ic1Group ? `<div class="card">
+      <div class="dim small bold">3. 第 2 程候選路線（喺「${esc(ic1Group.nameTc)}」轉車，可多選 ${leg2Routes.length}/${MAX_CUSTOM_LEG_ROUTES}）</div>
+      ${leg2Routes.length ? `<div class="route-pills">${leg2Routes.map((r) => `<button type="button" class="route-pill" data-rmleg="2" data-ri="${r.idx}" aria-label="移除 ${esc(r.route)}">${esc(r.route)} <span class="dim small" style="font-weight:400">往${esc(r.destTc)}</span> <span class="x">✕</span></button>`).join("")}</div>` : ""}
+      ${leg2Routes.length < MAX_CUSTOM_LEG_ROUTES ? `
+        <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg2-q", "打路線或目的地（如 89D、74X、藍田）", cp.leg2Query, "搜尋第 2 程路線")}</div>
+        <div id="c-leg2-list">${connectingPickerListHtml(cp.interchange1GroupIdx, cp.leg2RouteIdxs, [r1.route], cp.leg2Query, 2)}</div>
+      ` : `<p class="dim small" style="margin:6px 0 0">已揀滿 ${MAX_CUSTOM_LEG_ROUTES} 條候選路線；點標籤可移除。</p>`}
+    </div>` : ""}
+
+    ${ic1Group && leg2Routes.length ? `<div style="margin:10px 0">
+      <button type="button" class="btn2" id="c-toggle-leg3">${cp.useLeg3 ? "✕ 移除第 3 程轉乘（改回 2 程）" : "+ 加入第 3 程轉乘（轉車兩次）"}</button>
+    </div>` : ""}
+
+    ${cp.useLeg3 && ic1Group && leg2Routes.length ? `<div class="card">
+      <div class="dim small bold">4. 轉車站 2 及第 3 程候選路線（可多選 ${leg3Routes.length}/${MAX_CUSTOM_LEG_ROUTES}）</div>
+      ${ic2Cands.hubs.length ? `<div class="chips" style="margin:8px 0 4px">${ic2Cands.hubs.slice(0, 6).map((h) => `<button type="button" class="chip" data-pickic2="${h.groupIdx}" style="${cp.interchange2GroupIdx === h.groupIdx ? "border-color:var(--accent);color:var(--accent)" : ""}">${esc(h.nameTc)} (${h.routeNos.join("/")})</button>`).join("")}</div>` : ""}
+      <select id="c-ic2" class="fullselect" aria-label="選擇轉車站 2">
+        <option value="">— 請選擇第 2 個轉車站 —</option>
+        ${ic2Cands.all.slice(0, 80).map((s) => `<option value="${s.groupIdx}" ${cp.interchange2GroupIdx === s.groupIdx ? "selected" : ""}>${esc(s.nameTc)}（${esc(s.routeNos.join("／"))}）</option>`).join("")}
+      </select>
+      ${ic2Group ? `
+        ${leg3Routes.length ? `<div class="route-pills">${leg3Routes.map((r) => `<button type="button" class="route-pill" data-rmleg="3" data-ri="${r.idx}" aria-label="移除 ${esc(r.route)}">${esc(r.route)} <span class="dim small" style="font-weight:400">往${esc(r.destTc)}</span> <span class="x">✕</span></button>`).join("")}</div>` : ""}
+        ${leg3Routes.length < MAX_CUSTOM_LEG_ROUTES ? `
+          <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg3-q", "打第 3 程路線或目的地", cp.leg3Query, "搜尋第 3 程路線")}</div>
+          <div id="c-leg3-list">${connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [r1.route, ...leg2Routes.map((x) => x.route)], cp.leg3Query, 3)}</div>
+        ` : `<p class="dim small">已揀滿 ${MAX_CUSTOM_LEG_ROUTES} 條候選路線；點標籤可移除。</p>`}
+      ` : ""}
+    </div>` : ""}
+
+    ${finalAlightCands.all.length ? `<div class="card">
+      <label class="dim small bold" for="c-alight">落車站（可選 — 揀埋就會計預計到達時間同分段車費）</label>
+      <select id="c-alight" class="fullselect" aria-label="選擇落車站（可選）">
+        <option value="">唔限（只計轉車站接駁及等車時間）</option>
+        ${finalAlightCands.all.slice(0, 100).map((s) => `<option value="${s.groupIdx}" ${cp.alightGroupIdx === s.groupIdx ? "selected" : ""}>${esc(s.nameTc)}${finalLegIdxs.length > 1 ? `（${esc(s.routeNos.join("／"))}）` : ""}</option>`).join("")}
+      </select>
+    </div>` : ""}
+
+    <div class="seg seg3" role="group" aria-label="出發時間方式">
+      ${[["now", "現在出發"], ["leave", "出發時間"], ["arrive", "到達時間"]].map(([m, label]) =>
+        `<button data-ctimemode="${m}" class="${cp.mode === m ? "on" : ""}" aria-pressed="${cp.mode === m}">${label}</button>`).join("")}
+    </div>
+    ${cp.mode !== "now" ? `<input type="datetime-local" id="c-plantime" value="${esc(cp.timeVal)}" aria-label="${cp.mode === "leave" ? "出發時間" : "到達時間"}">` : ""}
+    ${peakHeading ? peakBanner(peakHeading, true) : ""}
+
+    <div id="customresults">${customResultsHtml()}</div>
+    ${footerHtml()}`;
+
+  // Bind Leg 1 picker
+  if (!r1) {
+    const bindLeg1Buttons = () => {
+      document.getElementById("c-leg1-list")?.querySelectorAll("[data-pickleg1]").forEach((b) => {
+        b.addEventListener("click", () => {
+          cp.leg1RouteIdx = +b.dataset.pickleg1;
+          cp.leg1BoardSeq = 1;
+          cp.interchange1GroupIdx = null;
+          cp.leg2RouteIdxs = [];
+          cp.leg2Query = "";
+          cp.useLeg3 = false;
+          cp.interchange2GroupIdx = null;
+          cp.leg3RouteIdxs = [];
+          cp.leg3Query = "";
+          cp.alightGroupIdx = null;
+          cp.result = null;
+          triggerRender();
+        });
+      });
+    };
+    const inp1 = document.getElementById("c-leg1-q");
+    if (inp1) {
+      bindLiveSearch(inp1, (val) => {
+        cp.leg1Query = val;
+        const zone = document.getElementById("c-leg1-list");
+        if (zone) {
+          const hits = val.trim() ? searchRoutes(val).slice(0, 12) : [];
+          zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
+          bindLeg1Buttons();
+        }
+      });
+    }
+    bindLeg1Buttons();
+  } else {
+    document.getElementById("c-leg1-clear")?.addEventListener("click", () => {
+      cp.leg1RouteIdx = null;
+      cp.leg1BoardSeq = null;
+      cp.interchange1GroupIdx = null;
+      cp.leg2RouteIdxs = [];
+      cp.useLeg3 = false;
+      cp.interchange2GroupIdx = null;
+      cp.leg3RouteIdxs = [];
+      cp.alightGroupIdx = null;
+      cp.result = null;
+      triggerRender();
+    });
+    document.getElementById("c-board1")?.addEventListener("change", (e) => {
+      cp.leg1BoardSeq = +e.target.value;
+      const validIc1 = interchangeCandidatesAfter(r1.idx, cp.leg1BoardSeq).all.some((x) => x.groupIdx === cp.interchange1GroupIdx);
+      if (!validIc1) {
+        cp.interchange1GroupIdx = null;
+        cp.leg2RouteIdxs = [];
+        cp.interchange2GroupIdx = null;
+        cp.leg3RouteIdxs = [];
+        cp.alightGroupIdx = null;
+        cp.result = null;
+      }
+      triggerRender();
+      runCustomPlan(false);
+    });
+  }
+
+  // Bind Interchange 1
+  const setIc1 = (gi) => {
+    cp.interchange1GroupIdx = gi;
+    cp.leg2RouteIdxs = [];
+    cp.leg2Query = "";
+    cp.interchange2GroupIdx = null;
+    cp.leg3RouteIdxs = [];
+    cp.leg3Query = "";
+    cp.alightGroupIdx = null;
+    cp.result = null;
+    triggerRender();
+  };
+  $app.querySelectorAll("[data-pickic1]").forEach((b) => b.addEventListener("click", () => setIc1(+b.dataset.pickic1)));
+  document.getElementById("c-ic1")?.addEventListener("change", (e) => setIc1(e.target.value ? +e.target.value : null));
+
+  // Bind Leg 2 & Leg 3 multi-route pickers
+  const bindAddLegButtons = (zone, legNum) => {
+    zone?.querySelectorAll(`[data-addleg="${legNum}"]`).forEach((b) => {
+      b.addEventListener("click", () => {
+        const ri = +b.dataset.ri;
+        const arr = legNum === 2 ? cp.leg2RouteIdxs : cp.leg3RouteIdxs;
+        if (arr.length >= MAX_CUSTOM_LEG_ROUTES || arr.includes(ri)) return;
+        arr.push(ri);
+        if (legNum === 2) cp.leg2Query = "";
+        else cp.leg3Query = "";
+        triggerRender();
+        runCustomPlan(false);
+      });
+    });
+  };
+  $app.querySelectorAll("[data-rmleg]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const legNum = +b.dataset.rmleg;
+      const ri = +b.dataset.ri;
+      if (legNum === 2) {
+        cp.leg2RouteIdxs = cp.leg2RouteIdxs.filter((x) => x !== ri);
+        if (!cp.leg2RouteIdxs.length) { cp.interchange2GroupIdx = null; cp.leg3RouteIdxs = []; cp.alightGroupIdx = null; }
+      } else {
+        cp.leg3RouteIdxs = cp.leg3RouteIdxs.filter((x) => x !== ri);
+        if (!cp.leg3RouteIdxs.length) cp.alightGroupIdx = null;
+      }
+      cp.result = null;
+      triggerRender();
+      runCustomPlan(false);
+    });
+  });
+
+  const inp2 = document.getElementById("c-leg2-q");
+  if (inp2 && r1) {
+    bindLiveSearch(inp2, (val) => {
+      cp.leg2Query = val;
+      const zone = document.getElementById("c-leg2-list");
+      if (zone) {
+        zone.innerHTML = connectingPickerListHtml(cp.interchange1GroupIdx, cp.leg2RouteIdxs, [r1.route], val, 2);
+        bindAddLegButtons(zone, 2);
+      }
+    });
+  }
+  bindAddLegButtons(document.getElementById("c-leg2-list"), 2);
+
+  // Toggle Leg 3
+  document.getElementById("c-toggle-leg3")?.addEventListener("click", () => {
+    cp.useLeg3 = !cp.useLeg3;
+    cp.interchange2GroupIdx = null;
+    cp.leg3RouteIdxs = [];
+    cp.leg3Query = "";
+    cp.alightGroupIdx = null;
+    cp.result = null;
+    triggerRender();
+    if (!cp.useLeg3) runCustomPlan(false);
+  });
+
+  // Bind Interchange 2 & Leg 3
+  const setIc2 = (gi) => {
+    cp.interchange2GroupIdx = gi;
+    cp.leg3RouteIdxs = [];
+    cp.leg3Query = "";
+    cp.alightGroupIdx = null;
+    cp.result = null;
+    triggerRender();
+  };
+  $app.querySelectorAll("[data-pickic2]").forEach((b) => b.addEventListener("click", () => setIc2(+b.dataset.pickic2)));
+  document.getElementById("c-ic2")?.addEventListener("change", (e) => setIc2(e.target.value ? +e.target.value : null));
+
+  const inp3 = document.getElementById("c-leg3-q");
+  if (inp3 && r1) {
+    bindLiveSearch(inp3, (val) => {
+      cp.leg3Query = val;
+      const zone = document.getElementById("c-leg3-list");
+      if (zone) {
+        zone.innerHTML = connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [r1.route, ...leg2Routes.map((x) => x.route)], val, 3);
+        bindAddLegButtons(zone, 3);
+      }
+    });
+  }
+  bindAddLegButtons(document.getElementById("c-leg3-list"), 3);
+
+  // Optional final alighting stop
+  document.getElementById("c-alight")?.addEventListener("change", (e) => {
+    cp.alightGroupIdx = e.target.value ? +e.target.value : null;
+    runCustomPlan(false);
+  });
+
+  // Time mode & time input
+  $app.querySelectorAll("[data-ctimemode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      cp.mode = b.dataset.ctimemode;
+      triggerRender();
+      runCustomPlan(false);
+    });
+  });
+  document.getElementById("c-plantime")?.addEventListener("change", (e) => {
+    cp.timeVal = e.target.value;
+    runCustomPlan(false);
+  });
+
+  bindFareChips(() => updateCustomResultsZone());
+  bindRouteCards(document.getElementById("customresults"), "返回自訂轉車");
+  document.getElementById("customrefresh")?.addEventListener("click", () => runCustomPlan(false));
+
+  if (cp.mode === "now" && cp.result?.trips?.length) {
+    setRefreshTimer(() => {
+      if (state.tab === "plan" && state.view.name === "home" && state.planSubMode === "custom") runCustomPlan(true);
+    }, 30000);
+  }
+}

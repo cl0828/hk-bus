@@ -25,9 +25,31 @@ export function kmbStopEta(stopId) {
   return promise;
 }
 
+export function parseNlbEtaTime(s) {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(String(s || "").trim());
+  return m ? `${m[1]}T${m[2]}+08:00` : null;
+}
+
 export async function liveEtasAtStop(r, stop) {
   try {
-    if (r.src === "nlb") return { etas: [], remarks: [], ok: true, none: true };
+    if (r.src === "nlb") {
+      if (!r.nlbRouteId) return { etas: [], remarks: [], ok: true, none: true };
+      const raw = await fetchJson(
+        `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=estimatedArrivals&routeId=${encodeURIComponent(r.nlbRouteId)}&stopId=${encodeURIComponent(stop.stopId)}&language=zh`,
+        7000,
+      );
+      if (!Array.isArray(raw?.estimatedArrivals)) return { etas: [], remarks: [], ok: false };
+      const rows = [];
+      for (const d of raw.estimatedArrivals) {
+        const iso = parseNlbEtaTime(d.estimatedArrivalTime);
+        if (!iso || !etaFresh(iso)) continue;
+        const rmkParts = [];
+        if (d.routeVariantName) rmkParts.push(String(d.routeVariantName).trim());
+        if (d.noGPS === 1) rmkParts.push("預定班次");
+        rows.push({ eta: iso, rmk: rmkParts.join(" · ") });
+      }
+      return { etas: freshEtas(rows, Date.now()), remarks: [], ok: true };
+    }
     if (r.src === "ctb") {
       const raw = await fetchJson(
         `https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/${stop.stopId}/${encodeURIComponent(r.route)}`,
@@ -68,7 +90,7 @@ export async function liveEtasAtStop(r, stop) {
 
 export async function liveRouteEtas(r) {
   const bySeq = new Map();
-  if (r.src === "nlb") return { state: "none", bySeq };
+  if (r.src === "nlb" && !r.nlbRouteId) return { state: "none", bySeq };
   if (r.src === "kmb") {
     try {
       const raw = await fetchJson(

@@ -5,7 +5,7 @@
 //  * Leaflet CDN assets: cache-first once fetched.
 //  * Live APIs (KMB/CTB/NLB/HKO/TD/OSRM): network-only (never stale live ETAs).
 
-const CACHE_NAME = "hkbus-shell-v4.1";
+const CACHE_NAME = "hkbus-shell-v4.2";
 
 const SHELL_ASSETS = [
   "./",
@@ -31,6 +31,7 @@ const SHELL_ASSETS = [
   "./src/search.js",
   "./src/photo.js",
   "./src/planner.js",
+  "./src/custom-planner.js",
   "./src/alight.js",
   "./src/updater.js",
   "./src/views/about.js",
@@ -38,6 +39,7 @@ const SHELL_ASSETS = [
   "./src/views/route.js",
   "./src/views/board.js",
   "./src/views/plan.js",
+  "./src/views/custom-plan.js",
   "./src/views/remind.js",
 ];
 

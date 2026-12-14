@@ -244,7 +244,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
   it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.1"'));
+    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.2"'));
   });
 });
 
@@ -309,7 +309,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.1 · 2026-12-14"));
+      assert.ok(appEl.innerHTML.includes("版本 v4.2 · 2026-12-14"));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();
@@ -380,23 +380,36 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       assert.equal(state.planSort, "cheapest");
       assert.equal(renderCount, rendersBeforeSort, "Sort change should update #planresults in-place");
 
-      // 6. Alight Reminder setup + no-GPS safety screen
+      // 5b. Custom Transfer Planner toggle & UI render
+      const customModeBtn = appEl.querySelector('[data-plansubmode="custom"]');
+      assert.ok(customModeBtn, "Expected 自訂轉車 toggle in 行程規劃");
+      customModeBtn.click();
+      assert.equal(state.planSubMode, "custom");
+      assert.ok(appEl.innerHTML.includes("自訂轉車時間計算"));
+      state.planSubMode = "auto";
+
+      // 6. Alight Reminder setup (simplified button) + no-GPS safety screen
       state.tab = "remind";
       state.view = { name: "home" };
       state.alightRouteIdx = r43x.idx;
       state.alightSeqSel = 3;
+      state.alightTracking = false;
+      doRender();
+      assert.ok(appEl.innerHTML.includes("▶ 開始提醒"), "Alight start button should use simplified label");
+      assert.equal(appEl.innerHTML.includes("開始提醒（只畫面"), false, "Old wordy alight start button label must be gone");
       state.alightTracking = true;
       doRender();
       assert.ok(appEl.innerHTML.includes("位置不明"), "No-GPS tracking must show 位置不明");
       document.getElementById("alightstop").click();
       assert.equal(state.alightTracking, false);
 
-      // 7. About tab
+      // 7. About tab (cleaned of version changelog bullets and outdated NLB disclaimer)
       state.tab = "about";
       state.view = { name: "home" };
       doRender();
-      assert.ok(appEl.innerHTML.includes("v4.0"));
-      assert.ok(appEl.innerHTML.includes("notices.json"));
+      assert.ok(appEl.innerHTML.includes("v4.2"));
+      assert.equal(appEl.innerHTML.includes("v3.8："), false, "Changelog bullets should be removed from About");
+      assert.equal(appEl.innerHTML.includes("嶼巴冇即時到站時間"), false, "Outdated NLB disclaimer should be removed");
 
       saveFavourites([]);
     } finally {

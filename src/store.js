@@ -79,6 +79,7 @@ export function initStore(rawData, sourceNote = "網站資料") {
           return { days: rawData.masks[+p[0]], start: +p[1], end: +p[2], headwayMin: +p[3] };
         })
       : [];
+    const nlbMatch = r[14] === "nlb" ? /\|R(\d+)\|/.exec(r[0]) : null;
     return {
       idx: i,
       key: r[0],
@@ -97,11 +98,13 @@ export function initStore(rawData, sourceNote = "網站資料") {
       journeyMin: r[12],
       services: normalizeServices(services, bands),
       src: r[14],
+      nlbRouteId: nlbMatch ? nlbMatch[1] : null,
       special: r[15],
       fareStages: r[16],
       bands,
       stopIdxs: rawData.routeStops[i] || [],
       nlbFares: (rawData.nlbFares && rawData.nlbFares[i]) || null,
+      nlbFaresHoliday: (rawData.nlbFaresHoliday && rawData.nlbFaresHoliday[i]) || null,
     };
   });
 

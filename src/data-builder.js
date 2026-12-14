@@ -1,7 +1,90 @@
 // Shared official bus data builder (KMB / LWB / NLB / CTB).
 // Used by BOTH scripts/build-data.mjs (GitHub Actions) AND src/updater.js (browser fallback),
 // eliminating 300+ lines of duplicated logic and preventing drift.
-import { cleanName, fetchJson, flat, haversineM, mapLimit, sleep, validDataShape } from "./utils.js";
+import { cleanName, fetchJson, fetchText, flat, haversineM, mapLimit, sleep, validDataShape } from "./utils.js";
+
+// Parse Transport Department ROUTE_BUS.xml into structured route fare & journey-time entries.
+export function parseTdRouteXml(xml) {
+  const genMatch = /generated="(\d{4}-\d{2}-\d{2})/.exec(xml || "");
+  const generatedDate = genMatch ? genMatch[1] : null;
+  const tag = (block, name) => {
+    const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(block);
+    return m ? m[1].trim() : "";
+  };
+  const entries = [];
+  for (const block of String(xml || "").split("<ROUTE>").slice(1)) {
+    const route = tag(block, "ROUTE_NAMEC").toUpperCase();
+    if (!route) continue;
+    const rawCo = tag(block, "COMPANY_CODE").toUpperCase().replace(/NWFB/g, "CTB");
+    const cos = [...new Set(rawCo.split(/[+,/]+/).map((s) => s.trim()).filter(Boolean))];
+    const fullFare = parseFloat(tag(block, "FULL_FARE"));
+    const journeyMin = parseInt(tag(block, "JOURNEY_TIME"), 10);
+    entries.push({
+      route,
+      cos,
+      origTc: cleanName(tag(block, "LOC_START_NAMEC")),
+      destTc: cleanName(tag(block, "LOC_END_NAMEC")),
+      fare: Number.isFinite(fullFare) && fullFare > 0 ? fullFare : null,
+      journeyMin: Number.isFinite(journeyMin) && journeyMin > 0 ? journeyMin : null,
+      specialType: parseInt(tag(block, "SPECIAL_TYPE"), 10) || 0,
+    });
+  }
+  return { generatedDate, entries };
+}
+
+function tdCoMatches(tdCos, routeCo, routeCosStr) {
+  if (tdCos.includes(routeCo)) return true;
+  const routeCos = String(routeCosStr || "").split("+");
+  return routeCos.some((c) => tdCos.includes(c));
+}
+
+export function applyTdRouteXml(routes, xml) {
+  const { generatedDate, entries } = parseTdRouteXml(xml);
+  const byRoute = new Map();
+  for (const e of entries) {
+    let list = byRoute.get(e.route);
+    if (!list) { list = []; byRoute.set(e.route, list); }
+    list.push(e);
+  }
+  let enrichedFares = 0;
+  let enrichedTimes = 0;
+  for (const r of routes) {
+    const cands = (byRoute.get(String(r[3]).toUpperCase()) || []).filter((e) => tdCoMatches(e.cos, r[1], r[2]));
+    if (!cands.length) continue;
+    const fOrig = flat(r[6]), fDest = flat(r[8]);
+    // Prefer exact start/end terminus match (normal or reverse direction); fallback to regular serviceType (specialType === 0)
+    const match =
+      cands.find((e) => flat(e.origTc) === fOrig && flat(e.destTc) === fDest)
+      || cands.find((e) => flat(e.origTc) === fDest && flat(e.destTc) === fOrig)
+      || cands.find((e) => e.specialType === 0)
+      || cands[0];
+    if (match.fare != null && (r[10] == null || r[10] <= 0)) {
+      r[10] = match.fare;
+      enrichedFares++;
+    }
+    if (match.journeyMin != null && (r[12] == null || r[12] <= 0)) {
+      r[12] = match.journeyMin;
+      enrichedTimes++;
+    }
+  }
+  // Sibling fallback: if one direction still lacks fare or journeyMin while another direction of same src+route has it
+  const bySrcRoute = new Map();
+  for (const r of routes) {
+    const k = `${r[14]}|${r[3]}`;
+    let list = bySrcRoute.get(k);
+    if (!list) { list = []; bySrcRoute.set(k, list); }
+    list.push(r);
+  }
+  for (const list of bySrcRoute.values()) {
+    const refFare = list.find((x) => x[10] != null && x[10] > 0)?.[10] ?? null;
+    const refTime = list.find((x) => x[12] != null && x[12] > 0)?.[12] ?? null;
+    for (const r of list) {
+      if ((r[10] == null || r[10] <= 0) && refFare != null && r[14] !== "nlb") { r[10] = refFare; enrichedFares++; }
+      if ((r[12] == null || r[12] <= 0) && refTime != null) { r[12] = refTime; enrichedTimes++; }
+    }
+  }
+  return { generatedDate, enrichedFares, enrichedTimes };
+}
 
 export async function fetchFeed(nameTc, url, timeoutMs, retries = 4, headers) {
   let last = "網絡錯誤";
@@ -73,8 +156,14 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   const routes = base.routes;
   const routeStops = base.routeStops;
   const nlbFares = base.nlbFares || {};
+  const nlbFaresHoliday = base.nlbFaresHoliday || {};
   const routeBySrcDir = new Map(routes.map((r, i) => [`${r[14]}|${r[3]}|${r[4]}|${r[5]}`, i]));
   const routeByKey = new Map(routes.map((r, i) => [r[0], i]));
+  // Jointly operated KMB+CTB routes (e.g. 980A, 101, 681) are already stored under src="kmb"
+  // with cos="KMB+CTB"; Citybus route discovery must never create duplicate blank CTB entries for them.
+  const jointCtbRouteNos = new Set(
+    routes.filter((r) => r[14] === "kmb" && String(r[2]).includes("CTB")).map((r) => String(r[3]).toUpperCase()),
+  );
   let addedRoutes = 0, updatedSeqs = 0;
 
   const partial = [];
@@ -232,6 +321,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
       ensureStop("NLB", String(st.stopId), st.stopName_c, st.stopName_e, parseFloat(st.latitude), parseFloat(st.longitude)),
     );
     const fares = list.map((st) => { const f = parseFloat(st.fare); return Number.isFinite(f) && f > 0 ? f : null; });
+    const faresHol = list.map((st) => { const f = parseFloat(st.fareHoliday); return Number.isFinite(f) && f > 0 ? f : null; });
     if (ri == null) {
       ri = routes.length;
       const nameParts = String(r.routeName_c || "").split(">").map((x) => cleanName(x));
@@ -239,14 +329,18 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
       routes.push([
         key, "NLB", "NLB", r.routeNo, "O", 1,
         nameParts[0] || "", namePartsEn[0] || "", nameParts[1] || "", namePartsEn[1] || "",
-        fares[0], parseFloat(list[0]?.fareHoliday) || null, null, "", "nlb", null, null, "",
+        fares[0], faresHol[0], null, "", "nlb", null, null, "",
       ]);
       routeStops.push([]);
       routeByKey.set(key, ri);
       addedRoutes++;
+    } else {
+      if (fares[0] != null) routes[ri][10] = fares[0];
+      if (faresHol[0] != null) routes[ri][11] = faresHol[0];
     }
     routeStops[ri] = seq;
     nlbFares[ri] = fares;
+    nlbFaresHoliday[ri] = faresHol;
     updatedSeqs++;
     nlbUpdated++;
   });
@@ -268,6 +362,8 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   for (const cr of ctbFeedRoutes) {
     const routeNo = String(cr.route || "").trim();
     if (!routeNo) continue;
+    // Skip joint KMB+CTB routes already represented under src="kmb" with cos="KMB+CTB"
+    if (jointCtbRouteNos.has(routeNo.toUpperCase())) continue;
     for (const [bound, origTc, origEn, destTc, destEn] of [
       ["O", cr.orig_tc, cr.orig_en, cr.dest_tc, cr.dest_en],
       ["I", cr.dest_tc, cr.dest_en, cr.orig_tc, cr.orig_en],
@@ -404,14 +500,28 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     }
   }
 
+  // Optional Transport Department ROUTE_BUS.xml fare & journey-time enrichment (server-side in GitHub Actions)
+  let fareSnapshotDate = base.fareSnapshotDate;
+  let tdEnrichedFares = 0, tdEnrichedTimes = 0;
+  if (opts.enrichTdXml) {
+    onProgress("更新運輸署車費及全程時間資料中…");
+    try {
+      const xml = await fetchText("https://static.data.gov.hk/td/routes-fares-xml/ROUTE_BUS.xml", 45000, headers);
+      const tdRes = applyTdRouteXml(routes, xml);
+      if (tdRes.generatedDate) fareSnapshotDate = tdRes.generatedDate;
+      tdEnrichedFares = tdRes.enrichedFares;
+      tdEnrichedTimes = tdRes.enrichedTimes;
+    } catch { /* non-fatal: keep existing fares/times */ }
+  }
+
   const withSeq = routeStops.filter((x) => x && x.length >= 2).length;
   const partialNote = partial.length ? `部分更新：${partial.join("；")}` : "";
   const next = {
     builtAt: new Date().toISOString(),
     partialNote,
-    fareSnapshotDate: base.fareSnapshotDate,
+    fareSnapshotDate,
     cos, strings, masks: base.masks, stops, routes, routeStops,
-    nlbFares, groups, places: base.places,
+    nlbFares, nlbFaresHoliday, groups, places: base.places,
   };
   if (!validDataShape(next) || withSeq < routes.length * 0.95) throw new Error("更新後資料驗證失敗");
   return {
@@ -426,5 +536,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     kmbUnknownFailed,
     nlbUpdated,
     ctbUpdated,
+    tdEnrichedFares,
+    tdEnrichedTimes,
   };
 }

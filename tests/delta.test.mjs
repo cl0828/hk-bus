@@ -5,7 +5,10 @@ import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { APP_VERSION } from "../src/constants.js";
-import { rebuildDataFromOfficial } from "../src/data-builder.js";
+import { computeCustomTransfer, connectingRoutesAtGroup, downstreamGroupsForRoutes, interchangeCandidatesAfter } from "../src/custom-planner.js";
+import { applyTdRouteXml, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
+import { liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
+import { boardingFare } from "../src/fares.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
 import { generateCandidates, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
@@ -119,6 +122,8 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
       if (u.endsWith("/citybus/route/CTB")) {
         return okJson({
           data: [
+            // Joint KMB+CTB route 980A MUST be skipped (never duplicated!)
+            { route: "980A", orig_tc: "碩門邨", orig_en: "SHEK MUN", dest_tc: "灣仔", dest_en: "WAN CHAI" },
             // Existing route check + brand-new synthetic route CTB 999Z
             ...Array.from({ length: 100 }, (_, i) => ({
               route: `SYN${i}`,
@@ -158,6 +163,8 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
       const added = res.data.routes.find((r) => r[14] === "ctb" && r[3] === "999Z" && r[4] === "O");
       assert.ok(added, "Brand-new Citybus route 999Z should be discovered and added");
       assert.equal(added[6], "恆安測試總站", "恒 -> 恆 must be normalized in data-builder");
+      const dup980a = res.data.routes.find((r) => r[14] === "ctb" && r[3] === "980A");
+      assert.equal(dup980a, undefined, "Joint KMB+CTB route 980A must NOT be duplicated as blank CTB route");
       assert.ok(res.addedRoutes >= 1);
       const addedStop = res.data.stops.find((s) => s[1] === "999001");
       assert.ok(addedStop);
@@ -182,5 +189,118 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     const updaterSrc = readFileSync(join(ROOT, "src/updater.js"), "utf8");
     assert.equal(updaterSrc.includes("data-builder.js"), false, "Browser updater must not bundle/call KMB bulk feed downloader");
     assert.equal(updaterSrc.includes("data.etabus.gov.hk"), false, "Browser updater must not fetch KMB bulk endpoints directly");
+  });
+
+  it("v4.2: TD ROUTE_BUS.xml parser enriches missing fares and journey times", () => {
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <dataroot generated="2026-12-14T08:00:00">
+        <ROUTE>
+          <COMPANY_CODE>CTB</COMPANY_CODE>
+          <ROUTE_NAMEC>999Z</ROUTE_NAMEC>
+          <SPECIAL_TYPE>0</SPECIAL_TYPE>
+          <JOURNEY_TIME>52</JOURNEY_TIME>
+          <LOC_START_NAMEC>恆安測試總站</LOC_START_NAMEC>
+          <LOC_END_NAMEC>中環測試碼頭</LOC_END_NAMEC>
+          <FULL_FARE>18.5</FULL_FARE>
+        </ROUTE>
+      </dataroot>`;
+    const parsed = parseTdRouteXml(sampleXml);
+    assert.equal(parsed.generatedDate, "2026-12-14");
+    assert.equal(parsed.entries.length, 1);
+    assert.equal(parsed.entries[0].fare, 18.5);
+    assert.equal(parsed.entries[0].journeyMin, 52);
+
+    const routes = [
+      ["CTB|999Z|O|1", "CTB", "CTB", "999Z", "O", 1, "恆安測試總站", "ORIG", "中環測試碼頭", "DEST", null, null, null, "", "ctb", null, null, ""],
+    ];
+    const res = applyTdRouteXml(routes, sampleXml);
+    assert.equal(res.enrichedFares, 1);
+    assert.equal(res.enrichedTimes, 1);
+    assert.equal(routes[0][10], 18.5);
+    assert.equal(routes[0][12], 52);
+  });
+
+  it("v4.2: NLB live ETAs parse cleanly and exact per-stop holiday fares apply on Sundays/holidays", async () => {
+    assert.equal(parseNlbEtaTime("2026-12-14 22:15:00"), "2026-12-14T22:15:00+08:00");
+    const nlbRoutes = store.ROUTES.filter((r) => r.src === "nlb");
+    assert.ok(nlbRoutes.length >= 60);
+    assert.equal(nlbRoutes.every((r) => Boolean(r.nlbRouteId)), true, "All NLB routes must decode nlbRouteId");
+
+    const b12 = nlbRoutes.find((r) => r.route === "B12");
+    assert.ok(b12 && b12.nlbRouteId);
+    const origFetch = globalThis.fetch;
+    const future = new Date(Date.now() + 8 * 60000);
+    const pad = (n) => String(n).padStart(2, "0");
+    const hkt = new Date(future.getTime() + 8 * 3600000);
+    const nlbStamp = `${hkt.getUTCFullYear()}-${pad(hkt.getUTCMonth() + 1)}-${pad(hkt.getUTCDate())} ${pad(hkt.getUTCHours())}:${pad(hkt.getUTCMinutes())}:00`;
+    globalThis.fetch = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        estimatedArrivals: [{ estimatedArrivalTime: nlbStamp, routeVariantName: "", noGPS: 1 }],
+      }),
+    });
+    try {
+      const res = await liveEtasAtStop(b12, store.STOPS[b12.stopIdxs[0]]);
+      assert.equal(res.ok, true);
+      assert.equal(res.etas.length, 1);
+      assert.equal(res.etas[0].rmk, "預定班次");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    // Exact per-stop holiday fare check
+    const mockNlb = { ...b12, nlbFares: [10, 8, null], nlbFaresHoliday: [16.5, 12.5, null], stopIdxs: b12.stopIdxs.slice(0, 3) };
+    const sunday = parseHktDateTimeLocal("2026-12-20T10:00");
+    assert.equal(boardingFare(mockNlb, 2, sunday), 12.5);
+  });
+
+  it("v4.2: Custom Transfer Planner (89C -> 89D/74X @ 大老山隧道) ranks multi-route connections and supports 3 legs", async () => {
+    const r89c = store.ROUTES.find((r) => r.route === "89C" && r.bound === "O" && r.serviceType === 1);
+    assert.ok(r89c);
+    const ic1 = interchangeCandidatesAfter(r89c.idx, 1);
+    const tate = ic1.hubs.find((h) => h.nameTc.includes("大老山隧道"));
+    assert.ok(tate, "大老山隧道 must be surfaced as a major interchange hub for 89C");
+
+    const conn89d = connectingRoutesAtGroup(tate.groupIdx, ["89C"], "89D");
+    const conn74x = connectingRoutesAtGroup(tate.groupIdx, ["89C"], "74X");
+    assert.ok(conn89d.length > 0 && conn74x.length > 0);
+    const r89dIdx = conn89d[0].routeIdx;
+    const r74xIdx = conn74x[0].routeIdx;
+
+    // 2-leg multi-route evaluation at a deterministic daytime schedule (no live fetch needed)
+    const res2 = await computeCustomTransfer({
+      leg1RouteIdx: r89c.idx,
+      leg1BoardSeq: 1,
+      interchange1GroupIdx: tate.groupIdx,
+      leg2RouteIdxs: [r89dIdx, r74xIdx],
+      useLeg3: false,
+      mode: "leave",
+      timeVal: "2026-12-15T09:00",
+    });
+    assert.equal(res2.error, null);
+    assert.ok(res2.trips.length > 0);
+    assert.ok(res2.trips[0].best, "Expected a best connecting route between 89D and 74X");
+    assert.ok(res2.trips[0].alternatives.length >= 1, "Expected runner-up candidate route in alternatives");
+
+    // 3-leg chain check
+    const ic2List = downstreamGroupsForRoutes([r89dIdx], tate.groupIdx);
+    const ic2 = ic2List.all.find((g) => connectingRoutesAtGroup(g.groupIdx, ["89C", "89D"], "").length > 0);
+    assert.ok(ic2);
+    const leg3Cands = connectingRoutesAtGroup(ic2.groupIdx, ["89C", "89D"], "");
+    const res3 = await computeCustomTransfer({
+      leg1RouteIdx: r89c.idx,
+      leg1BoardSeq: 1,
+      interchange1GroupIdx: tate.groupIdx,
+      leg2RouteIdxs: [r89dIdx],
+      useLeg3: true,
+      interchange2GroupIdx: ic2.groupIdx,
+      leg3RouteIdxs: [leg3Cands[0].routeIdx],
+      mode: "leave",
+      timeVal: "2026-12-15T09:00",
+    });
+    assert.equal(res3.error, null);
+    assert.ok(res3.trips.length > 0);
+    assert.ok(res3.trips[0].best?.leg3, "3-leg custom transfer must resolve leg 3 connection");
   });
 });

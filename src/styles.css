@@ -626,3 +626,41 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
   animation: hkbus-spin .8s linear infinite;
 }
 @keyframes hkbus-spin { to { transform: rotate(360deg); } }
+
+/* Custom transfer planner (自訂轉車) */
+.route-pills { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.route-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface2);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 6px 12px;
+  min-height: 40px;
+  font-weight: 800;
+}
+.route-pill .x { color: var(--dim); font-size: 14px; margin-left: 2px; }
+.custom-best {
+  background: var(--surface2);
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-top: 8px;
+}
+.custom-alts {
+  border-top: 1px solid var(--border);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.custom-alt-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 4px 0;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.fullselect { width: 100%; margin: 6px 0; }
+

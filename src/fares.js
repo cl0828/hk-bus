@@ -84,6 +84,12 @@ export function boardingFare(r, seq, date) {
   const total = r.stopIdxs.length;
   if (seq >= total || /落客站/.test(store.STOPS[r.stopIdxs[seq - 1]]?.nameTc || "")) return null;
   if (r.src === "nlb") {
+    const p = hktParts(date || Date.now());
+    const isHoliday = p.weekdayMon0 === 6 || HK_HOLIDAYS.has(p.ymd);
+    if (isHoliday && r.nlbFaresHoliday) {
+      const fh = r.nlbFaresHoliday[seq - 1];
+      if (fh != null && fh > 0) return fh;
+    }
     const f = r.nlbFares ? r.nlbFares[seq - 1] : null;
     if (f != null && f > 0) return nlbFareForDate(r, f, date).fare;
     return r.fareHoliday != null && r.fareHoliday > 0 ? r.fareHoliday : null;
@@ -110,13 +116,18 @@ export function legFare(r, onSeq, offSeq, date) {
 
 function legFareInner(r, onSeq, offSeq, date) {
   if (r.src === "nlb") {
+    const p = hktParts(date || Date.now());
+    const isHoliday = p.weekdayMon0 === 6 || HK_HOLIDAYS.has(p.ymd);
+    if (isHoliday && r.nlbFaresHoliday) {
+      const fh = r.nlbFaresHoliday[onSeq - 1];
+      if (fh != null && fh > 0) return { fare: fh, kind: "sectional", tapOut: false };
+    }
     const f = r.nlbFares ? r.nlbFares[onSeq - 1] : null;
     if (f != null && f > 0) {
       const { fare, estimate } = nlbFareForDate(r, f, date);
       return { fare, kind: estimate ? "sectional-estimate" : "sectional", tapOut: false };
     }
-    const p = hktParts(date || Date.now());
-    if (r.fareHoliday != null && r.fareHoliday > 0 && (p.weekdayMon0 === 6 || HK_HOLIDAYS.has(p.ymd))) {
+    if (r.fareHoliday != null && r.fareHoliday > 0 && isHoliday) {
       return { fare: r.fareHoliday, kind: "full", tapOut: false };
     }
     return r.fare != null && r.fare > 0 ? { fare: r.fare, kind: "full", tapOut: false } : null;

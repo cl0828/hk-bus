@@ -21,6 +21,7 @@ export const state = {
   boardExpanded: false,
 
   // Planner state (preserved across tab switches)
+  planSubMode: "auto", // auto | custom
   planFrom: null,
   planTo: null,
   planFromText: "",
@@ -34,6 +35,27 @@ export const state = {
   planError: "",
   planPending: false,
   planRunSeq: 0,
+
+  // Custom Transfer Planner state (preserved across tab switches)
+  customPlan: {
+    leg1RouteIdx: null,
+    leg1Query: "",
+    leg1BoardSeq: null,
+    interchange1GroupIdx: null,
+    leg2RouteIdxs: [],
+    leg2Query: "",
+    useLeg3: false,
+    interchange2GroupIdx: null,
+    leg3RouteIdxs: [],
+    leg3Query: "",
+    alightGroupIdx: null,
+    mode: "now",
+    timeVal: "",
+    result: null,
+    pending: false,
+    error: "",
+    runSeq: 0,
+  },
 
   // Alight reminder state
   alightRouteIdx: null,

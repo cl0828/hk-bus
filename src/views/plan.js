@@ -23,6 +23,7 @@ import { groupRoutesText, store } from "../store.js";
 import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
 import { districtRainAt, fetchWeather, getWeatherCache, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
+import { renderCustomPlan } from "./custom-plan.js";
 
 const detailMapHandles = new Map();
 
@@ -560,15 +561,39 @@ export async function runPlan() {
   }
 }
 
+function planSubModeToggleHtml() {
+  return `<div class="seg seg2" role="group" aria-label="行程規劃模式">
+    <button type="button" data-plansubmode="auto" class="${state.planSubMode === "auto" ? "on" : ""}" aria-pressed="${state.planSubMode === "auto"}">自動規劃</button>
+    <button type="button" data-plansubmode="custom" class="${state.planSubMode === "custom" ? "on" : ""}" aria-pressed="${state.planSubMode === "custom"}">自訂轉車</button>
+  </div>`;
+}
+
+function bindPlanSubModeToggle($app) {
+  $app.querySelectorAll("[data-plansubmode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (state.planSubMode === b.dataset.plansubmode) return;
+      state.planSubMode = b.dataset.plansubmode;
+      triggerRender();
+    });
+  });
+}
+
 export function renderPlan($app) {
   disposeAllDetailMaps();
   registerCleanup(disposeAllDetailMaps);
+  if (state.planSubMode === "custom") {
+    renderCustomPlan($app, planSubModeToggleHtml());
+    bindPlanSubModeToggle($app);
+    notifyLayout();
+    return;
+  }
   if (!state.planTimeVal) state.planTimeVal = defaultPlanTime();
   const peakLabel = state.planMode === "now" ? null : peakInputLabel(state.planTimeVal);
   const peakHeading = peakLabel ? `${state.planMode === "leave" ? "出發時間" : "到達時間"} ${peakLabel} 屬繁忙時段` : null;
 
   $app.innerHTML = `
     ${peakNowBanner()}
+    ${planSubModeToggleHtml()}
     <h2>由起點搵最佳巴士</h2>
     <p class="dim small">起點同目的地可以揀車站，或者揀「地點（所有車站）」— 系統會比較附近全部車站，話你知去邊個站上／落車。</p>
     ${endpointPickerHtml("from", "起點站", state.planFrom, state.planFromText)}
@@ -591,6 +616,7 @@ export function renderPlan($app) {
     <div id="planresults">${state.planResult ? planResultsHtml() : ""}</div>
     ${footerHtml()}`;
 
+  bindPlanSubModeToggle($app);
   bindEndpointPicker("from", state.planFrom, (ep) => { state.planFrom = ep; }, () => state.planFromText, (v) => { state.planFromText = v; });
   bindEndpointPicker("to", state.planTo, (ep) => { state.planTo = ep; }, () => state.planToText, (v) => { state.planToText = v; });
   document.getElementById("swap").addEventListener("click", () => {
