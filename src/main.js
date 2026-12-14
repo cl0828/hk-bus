@@ -101,7 +101,7 @@ function syncBackTop() {
 function isEditableTarget(el) {
   if (!el) return false;
   if (el.isContentEditable) return true;
-  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName === "TEXTAREA") return true;
   if (el.tagName !== "INPUT") return false;
   return !["checkbox", "radio", "file", "button", "submit", "reset", "hidden", "range", "color"].includes((el.type || "text").toLowerCase());
 }
@@ -111,8 +111,7 @@ function isEditableTarget(el) {
   const shrunkNow = () => (window.visualViewport ? window.visualViewport.height < window.innerHeight * 0.8 : false);
   const compute = (focused) => {
     const isFocused = focused ?? isEditableTarget(document.activeElement);
-    const coarse = window.matchMedia?.("(pointer: coarse)").matches ?? false;
-    state.keyboardOpen = isFocused && (coarse || shrunkNow()) && !dismissed;
+    state.keyboardOpen = isFocused && shrunkNow() && !dismissed;
     document.body.classList.toggle("kbopen", state.keyboardOpen);
     syncBackTop();
   };
@@ -139,10 +138,12 @@ if (backTopBtn) {
 }
 
 // ---- Main view router ----
-function render() {
+function render(opts) {
+  const scrollTop = Boolean(opts?.scrollTop);
+  const savedY = scrollTop ? 0 : window.scrollY;
   runViewCleanups();
   document.querySelectorAll("#tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === state.tab));
-  window.scrollTo(0, 0);
+  if (scrollTop) window.scrollTo(0, 0);
   try {
     const v = state.view;
     if (v.name === "route") return renderRouteDetail($app, v.routeIdx, v.seq, v.backLabel);
@@ -156,7 +157,9 @@ function render() {
   } catch (err) {
     console.error(err);
     $app.innerHTML = `<div class="card" role="alert"><p class="bold" style="font-size:18px;margin:0">呢一頁暫時顯示唔到</p><p class="dim small">程式出咗少少問題，唔係冇車。撳下面返搜尋再試；如果成日出現，請更新到最新版本。</p><button type="button" class="btn" id="errback">返回搜尋</button></div>${footerHtml()}`;
-    document.getElementById("errback")?.addEventListener("click", () => { state.view = { name: "home" }; state.tab = "search"; render(); });
+    document.getElementById("errback")?.addEventListener("click", () => { state.view = { name: "home" }; state.tab = "search"; render({ scrollTop: true }); });
+  } finally {
+    if (!scrollTop && savedY > 0) window.scrollTo(0, savedY);
   }
 }
 
@@ -170,7 +173,7 @@ window.addEventListener("popstate", (e) => {
   if (e.state && e.state.view) {
     state.tab = e.state.tab || "search";
     state.view = e.state.view;
-    render();
+    render({ scrollTop: true });
   }
 });
 

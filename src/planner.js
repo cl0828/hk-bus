@@ -59,11 +59,14 @@ function legRideMinInner(r, onSeq, offSeq, depDate) {
 
 export function nextDepartureFromBands(r, ready) {
   const p = hktParts(ready);
-  const candidates = [{ ymd: p.ymd, day: p.serviceDay, minutes: p.minutes }];
+  const candidates = [];
   if (p.minutes < 360) {
     const prev = hktParts(hktMidnight(p.ymd).getTime() - 86400000);
     candidates.push({ ymd: prev.ymd, day: prev.serviceDay, minutes: p.minutes + 1440 });
   }
+  candidates.push({ ymd: p.ymd, day: p.serviceDay, minutes: p.minutes });
+
+  let best = null;
   for (const c of candidates) {
     const bands = r.bands.filter((b) => b.days[c.day] === "1").sort((a, b) => a.start - b.start);
     for (const band of bands) {
@@ -73,14 +76,16 @@ export function nextDepartureFromBands(r, ready) {
       if (c.minutes > band.start) dep = band.start + Math.ceil((c.minutes - band.start) / h) * h;
       if (dep > band.end) dep = band.end;
       const midMs = hktMidnight(c.ymd).getTime();
-      return {
+      const cand = {
         dep: new Date(midMs + dep * 60000),
         headwayMin: h,
         lastDep: new Date(midMs + band.end * 60000),
       };
+      if (!best || cand.dep.getTime() < best.dep.getTime()) best = cand;
+      break;
     }
   }
-  return null;
+  return best;
 }
 
 export function defaultPlanTime() {

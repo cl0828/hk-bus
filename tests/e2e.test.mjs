@@ -244,7 +244,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
   it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.2"'));
+    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.3"'));
   });
 });
 
@@ -309,7 +309,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.2 · 2026-12-14"));
+      assert.ok(appEl.innerHTML.includes("版本 v4.3 · 2026-12-14"));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();
@@ -367,7 +367,8 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.planTo = resolveExactEndpoint("旺角站");
       state.planFromText = "沙田市中心";
       state.planToText = "旺角站";
-      state.planMode = "now";
+      state.planMode = "leave";
+      state.planTimeVal = "2026-12-15T09:00";
       await runPlan();
       assert.ok(state.planResult && state.planResult.options.length >= 2, "Expected >= 2 journey options");
       assert.ok(appEl.innerHTML.includes("詳情（地圖、每程車費、轉乘、步行）"));
@@ -380,12 +381,22 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       assert.equal(state.planSort, "cheapest");
       assert.equal(renderCount, rendersBeforeSort, "Sort change should update #planresults in-place");
 
-      // 5b. Custom Transfer Planner toggle & UI render
+      // 5b. Custom Transfer Planner toggle, multi-route Leg 1 UI & 沿途天氣 weather cards
       const customModeBtn = appEl.querySelector('[data-plansubmode="custom"]');
       assert.ok(customModeBtn, "Expected 自訂轉車 toggle in 行程規劃");
       customModeBtn.click();
       assert.equal(state.planSubMode, "custom");
       assert.ok(appEl.innerHTML.includes("自訂轉車時間計算"));
+      const r89c = store.ROUTES.find((r) => r.route === "89C" && r.bound === "O" && r.serviceType === 1);
+      if (r89c) {
+        state.customPlan.leg1RouteIdx = r89c.idx;
+        state.customPlan.leg1BoardSeq = 1;
+        const tateStopIdx = r89c.stopIdxs.find((si) => store.STOPS[si].nameTc.includes("大老山隧道"));
+        if (tateStopIdx != null) state.customPlan.interchange1GroupIdx = store.groupByStopIdx.get(tateStopIdx)?.idx ?? null;
+        doRender();
+        assert.ok(appEl.innerHTML.includes("沿途天氣（天文台地區雨量）"), "Custom Transfer Planner must render 沿途天氣 cards");
+        assert.ok(appEl.innerHTML.includes("第 1 程候選路線"), "Custom Transfer Planner must support multi-route Leg 1");
+      }
       state.planSubMode = "auto";
 
       // 6. Alight Reminder setup (simplified button) + no-GPS safety screen
@@ -407,7 +418,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.tab = "about";
       state.view = { name: "home" };
       doRender();
-      assert.ok(appEl.innerHTML.includes("v4.2"));
+      assert.ok(appEl.innerHTML.includes("v4.3"));
       assert.equal(appEl.innerHTML.includes("v3.8："), false, "Changelog bullets should be removed from About");
       assert.equal(appEl.innerHTML.includes("嶼巴冇即時到站時間"), false, "Outdated NLB disclaimer should be removed");
 

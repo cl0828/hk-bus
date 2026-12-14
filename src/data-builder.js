@@ -38,7 +38,8 @@ function tdCoMatches(tdCos, routeCo, routeCosStr) {
   return routeCos.some((c) => tdCos.includes(c));
 }
 
-export function applyTdRouteXml(routes, xml) {
+export function applyTdRouteXml(routes, xml, opts = {}) {
+  const refreshExisting = Boolean(opts.refreshExisting);
   const { generatedDate, entries } = parseTdRouteXml(xml);
   const byRoute = new Map();
   for (const e of entries) {
@@ -47,24 +48,34 @@ export function applyTdRouteXml(routes, xml) {
     list.push(e);
   }
   let enrichedFares = 0;
+  let updatedFares = 0;
   let enrichedTimes = 0;
   for (const r of routes) {
     const cands = (byRoute.get(String(r[3]).toUpperCase()) || []).filter((e) => tdCoMatches(e.cos, r[1], r[2]));
     if (!cands.length) continue;
     const fOrig = flat(r[6]), fDest = flat(r[8]);
     // Prefer exact start/end terminus match (normal or reverse direction); fallback to regular serviceType (specialType === 0)
-    const match =
+    const exactMatch =
       cands.find((e) => flat(e.origTc) === fOrig && flat(e.destTc) === fDest)
-      || cands.find((e) => flat(e.origTc) === fDest && flat(e.destTc) === fOrig)
-      || cands.find((e) => e.specialType === 0)
-      || cands[0];
-    if (match.fare != null && (r[10] == null || r[10] <= 0)) {
-      r[10] = match.fare;
-      enrichedFares++;
+      || cands.find((e) => flat(e.origTc) === fDest && flat(e.destTc) === fOrig);
+    const match = exactMatch || cands.find((e) => e.specialType === 0) || cands[0];
+    if (match.fare != null) {
+      if (r[10] == null || r[10] <= 0) {
+        r[10] = match.fare;
+        enrichedFares++;
+      } else if (refreshExisting && exactMatch && r[14] !== "nlb" && r[5] === 1 && Math.abs(r[10] - match.fare) > 0.001) {
+        r[10] = match.fare;
+        updatedFares++;
+      }
     }
-    if (match.journeyMin != null && (r[12] == null || r[12] <= 0)) {
-      r[12] = match.journeyMin;
-      enrichedTimes++;
+    if (match.journeyMin != null) {
+      if (r[12] == null || r[12] <= 0) {
+        r[12] = match.journeyMin;
+        enrichedTimes++;
+      } else if (refreshExisting && exactMatch && r[5] === 1 && r[12] !== match.journeyMin) {
+        r[12] = match.journeyMin;
+        enrichedTimes++;
+      }
     }
   }
   // Sibling fallback: if one direction still lacks fare or journeyMin while another direction of same src+route has it
@@ -83,7 +94,319 @@ export function applyTdRouteXml(routes, xml) {
       if ((r[12] == null || r[12] <= 0) && refTime != null) { r[12] = refTime; enrichedTimes++; }
     }
   }
-  return { generatedDate, enrichedFares, enrichedTimes };
+  return { generatedDate, enrichedFares, updatedFares, enrichedTimes };
+}
+
+// Lightweight CSV row splitter supporting double-quoted fields (for TD GTFS .txt feeds).
+function parseCsvLine(line) {
+  const out = [];
+  let cur = "", inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inQ) {
+      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
+      else if (ch === '"') inQ = false;
+      else cur += ch;
+    } else if (ch === '"') {
+      inQ = true;
+    } else if (ch === ",") {
+      out.push(cur);
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur);
+  return out;
+}
+
+function parseCsvRows(text) {
+  const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+  const headerLine = lines.find((l) => l.trim().length > 0);
+  if (!headerLine) return { cols: {}, rows: [] };
+  const headers = parseCsvLine(headerLine).map((h) => h.trim());
+  const cols = Object.fromEntries(headers.map((h, i) => [h, i]));
+  const start = lines.indexOf(headerLine) + 1;
+  const rows = [];
+  for (let i = start; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l || !l.trim()) continue;
+    rows.push(parseCsvLine(l));
+  }
+  return { cols, rows };
+}
+
+function parseGtfsTimeMin(s) {
+  const m = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(String(s || "").trim());
+  if (!m) return null;
+  return parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+}
+
+// Build compact data.json fareStages { maxSeq, groups: [{ from, to, off: [[fromOff, price], ...] }] }
+// from per-onSeq price entries (Map<onSeq, Map<offSeq, price>>).
+export function buildCompactFareStages(onMap, maxSeq) {
+  if (!onMap || !onMap.size || maxSeq < 2) return null;
+  const groups = [];
+  for (let onSeq = 1; onSeq < maxSeq; onSeq++) {
+    const offs = onMap.get(onSeq);
+    if (!offs || !offs.size) return null;
+    const sorted = [...offs.entries()].sort((a, b) => a[0] - b[0]);
+    const transitions = [];
+    for (const [offSeq, price] of sorted) {
+      if (offSeq <= onSeq || !Number.isFinite(price) || price <= 0) continue;
+      if (!transitions.length || Math.abs(transitions[transitions.length - 1][1] - price) > 0.001) {
+        transitions.push([offSeq, price]);
+      }
+    }
+    if (!transitions.length) return null;
+    // Normalize first transition to onSeq + 1; merge with previous group when price curve is identical
+    const tailSig = transitions.slice(1).map(([s, p]) => `${s}:${p}`).join(",");
+    const prev = groups[groups.length - 1];
+    const canMerge =
+      prev
+      && prev.to === onSeq - 1
+      && Math.abs(prev.off[0][1] - transitions[0][1]) <= 0.001
+      && prev._tailSig === tailSig
+      && (transitions.length === 1 || transitions[1][0] > onSeq + 1);
+    if (canMerge) {
+      prev.to = onSeq;
+    } else {
+      groups.push({
+        from: onSeq,
+        to: onSeq,
+        off: [[onSeq + 1, transitions[0][1]], ...transitions.slice(1)],
+        _tailSig: tailSig,
+      });
+    }
+  }
+  return {
+    maxSeq,
+    groups: groups.map(({ from, to, off }) => ({ from, to, off })),
+  };
+}
+
+// Apply Transport Department GTFS (pt-headway-en) sectional fares & timetable headways onto data.json routes.
+export function applyTdGtfs(routes, routeStops, masks, gtfsTexts) {
+  const routesCsv = parseCsvRows(gtfsTexts.routes);
+  const faresCsv = parseCsvRows(gtfsTexts.fareAttributes);
+  const calCsv = parseCsvRows(gtfsTexts.calendar);
+  const tripsCsv = parseCsvRows(gtfsTexts.trips);
+  const freqCsv = parseCsvRows(gtfsTexts.frequencies);
+
+  const tdRoutes = new Map();
+  const rIdCol = routesCsv.cols.route_id;
+  const rAgCol = routesCsv.cols.agency_id;
+  const rShortCol = routesCsv.cols.route_short_name;
+  const rLongCol = routesCsv.cols.route_long_name;
+  const rTypeCol = routesCsv.cols.route_type;
+  if (rIdCol == null || rShortCol == null) {
+    return { gtfsFaresUpdated: 0, gtfsStagesUpdated: 0, gtfsSchedulesUpdated: 0 };
+  }
+
+  for (const row of routesCsv.rows) {
+    if (rTypeCol != null && String(row[rTypeCol] || "").trim() !== "3") continue;
+    const routeId = String(row[rIdCol] || "").trim();
+    const routeNo = String(row[rShortCol] || "").trim().toUpperCase();
+    if (!routeId || !routeNo) continue;
+    const rawCo = String(row[rAgCol] || "").toUpperCase().replace(/NWFB/g, "CTB");
+    const cos = [...new Set(rawCo.split(/[+,/]+/).map((s) => s.trim()).filter(Boolean))];
+    const longName = String(row[rLongCol] || "").trim();
+    const parts = longName.split(/\s+-\s+/);
+    tdRoutes.set(routeId, {
+      routeId,
+      routeNo,
+      cos,
+      origEn: parts[0] || "",
+      destEn: parts.slice(1).join(" - ") || "",
+    });
+  }
+
+  // Group fare_attributes.txt rows by `${routeId}|${routeSeq}` (fare_id format: routeId-routeSeq-onSeq-offSeq)
+  const faresByDir = new Map();
+  const fIdCol = faresCsv.cols.fare_id;
+  const fPriceCol = faresCsv.cols.price;
+  if (fIdCol != null && fPriceCol != null) {
+    for (const row of faresCsv.rows) {
+      const m = /^(\d+)-(\d+)-(\d+)-(\d+)$/.exec(String(row[fIdCol] || "").trim());
+      if (!m) continue;
+      const price = parseFloat(row[fPriceCol]);
+      if (!Number.isFinite(price) || price <= 0) continue;
+      const key = `${m[1]}|${m[2]}`;
+      const onSeq = parseInt(m[3], 10);
+      const offSeq = parseInt(m[4], 10);
+      let entry = faresByDir.get(key);
+      if (!entry) { entry = { maxSeq: 0, onMap: new Map() }; faresByDir.set(key, entry); }
+      if (offSeq > entry.maxSeq) entry.maxSeq = offSeq;
+      let offs = entry.onMap.get(onSeq);
+      if (!offs) { offs = new Map(); entry.onMap.set(onSeq, offs); }
+      offs.set(offSeq, price);
+    }
+  }
+
+  // Parse calendar.txt -> serviceId -> 7-char bitmask
+  const calMaskById = new Map();
+  const cSidCol = calCsv.cols.service_id;
+  const dayCols = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((d) => calCsv.cols[d]);
+  if (cSidCol != null && dayCols.every((c) => c != null)) {
+    for (const row of calCsv.rows) {
+      const sid = String(row[cSidCol] || "").trim();
+      if (!sid) continue;
+      const mask = dayCols.map((c) => (String(row[c] || "").trim() === "1" ? "1" : "0")).join("");
+      if (mask !== "0000000") calMaskById.set(sid, mask);
+    }
+  }
+
+  // Parse frequencies.txt -> bands per `${routeId}|${routeSeq}`
+  const bandsByDir = new Map();
+  const serviceRangeByDir = new Map();
+  const freqTripIds = new Set();
+  const addRange = (dirKey, mask, startMin, endMin) => {
+    let byMask = serviceRangeByDir.get(dirKey);
+    if (!byMask) { byMask = new Map(); serviceRangeByDir.set(dirKey, byMask); }
+    const cur = byMask.get(mask);
+    if (!cur) byMask.set(mask, { first: startMin, last: endMin });
+    else {
+      if (startMin < cur.first) cur.first = startMin;
+      if (endMin > cur.last) cur.last = endMin;
+    }
+  };
+
+  const fqTripCol = freqCsv.cols.trip_id;
+  const fqStartCol = freqCsv.cols.start_time;
+  const fqEndCol = freqCsv.cols.end_time;
+  const fqHeadCol = freqCsv.cols.headway_secs;
+  if (fqTripCol != null && fqStartCol != null && fqEndCol != null && fqHeadCol != null) {
+    for (const row of freqCsv.rows) {
+      const tid = String(row[fqTripCol] || "").trim();
+      const m = /^(\d+)-(\d+)-(\d+)-/.exec(tid);
+      if (!m) continue;
+      const mask = calMaskById.get(m[3]);
+      if (!mask) continue;
+      const startMin = parseGtfsTimeMin(row[fqStartCol]);
+      const endMin = parseGtfsTimeMin(row[fqEndCol]);
+      const headwayMin = Math.max(1, Math.round(parseInt(row[fqHeadCol], 10) / 60));
+      if (startMin == null || endMin == null || !Number.isFinite(headwayMin)) continue;
+      freqTripIds.add(tid);
+      const dirKey = `${m[1]}|${m[2]}`;
+      let list = bandsByDir.get(dirKey);
+      if (!list) { list = []; bandsByDir.set(dirKey, list); }
+      list.push({ mask, start: startMin, end: endMin, headwayMin });
+      addRange(dirKey, mask, startMin, endMin);
+    }
+  }
+
+  // Also include fixed-departure trips from trips.txt for service first/last coverage
+  const trRouteCol = tripsCsv.cols.route_id;
+  const trSidCol = tripsCsv.cols.service_id;
+  const trTidCol = tripsCsv.cols.trip_id;
+  if (trRouteCol != null && trSidCol != null && trTidCol != null) {
+    for (const row of tripsCsv.rows) {
+      const tid = String(row[trTidCol] || "").trim();
+      if (freqTripIds.has(tid)) continue;
+      const m = /^(\d+)-(\d+)-(\d+)-(\d{2})(\d{2})$/.exec(tid);
+      if (!m) continue;
+      const mask = calMaskById.get(String(row[trSidCol] || "").trim() || m[3]);
+      if (!mask) continue;
+      const depMin = parseInt(m[4], 10) * 60 + parseInt(m[5], 10);
+      addRange(`${m[1]}|${m[2]}`, mask, depMin, depMin);
+    }
+  }
+
+  // Index TD routes by routeNo for O(1) lookup
+  const tdByNo = new Map();
+  for (const tr of tdRoutes.values()) {
+    let list = tdByNo.get(tr.routeNo);
+    if (!list) { list = []; tdByNo.set(tr.routeNo, list); }
+    list.push(tr);
+  }
+
+  const maskIdxMap = new Map(masks.map((m, i) => [m, i]));
+  const getMaskIdx = (mask) => {
+    if (!maskIdxMap.has(mask)) {
+      maskIdxMap.set(mask, masks.length);
+      masks.push(mask);
+    }
+    return maskIdxMap.get(mask);
+  };
+
+  let gtfsFaresUpdated = 0;
+  let gtfsStagesUpdated = 0;
+  let gtfsSchedulesUpdated = 0;
+
+  for (let i = 0; i < routes.length; i++) {
+    const r = routes[i];
+    if (r[14] === "nlb" || r[5] !== 1) continue;
+    const cands = (tdByNo.get(String(r[3]).toUpperCase()) || []).filter((tr) => tdCoMatches(tr.cos, r[1], r[2]));
+    if (!cands.length) continue;
+
+    const fOrigEn = flat(r[7]), fDestEn = flat(r[9]);
+    let matchedRouteId = null;
+    let matchedSeq = null;
+    for (const tr of cands) {
+      const tOrig = flat(tr.origEn), tDest = flat(tr.destEn);
+      if (tOrig && tDest && fOrigEn && fDestEn) {
+        if (tOrig === fOrigEn && tDest === fDestEn) { matchedRouteId = tr.routeId; matchedSeq = "1"; break; }
+        if (tOrig === fDestEn && tDest === fOrigEn) { matchedRouteId = tr.routeId; matchedSeq = "2"; break; }
+      }
+    }
+    if (!matchedRouteId && cands.length === 1) {
+      matchedRouteId = cands[0].routeId;
+      matchedSeq = r[4] === "I" ? "2" : "1";
+    }
+    if (!matchedRouteId) continue;
+
+    const dirKey = `${matchedRouteId}|${matchedSeq}`;
+    const fEntry = faresByDir.get(dirKey);
+    if (fEntry && fEntry.maxSeq >= 2) {
+      const fullFare = fEntry.onMap.get(1)?.get(fEntry.maxSeq);
+      if (Number.isFinite(fullFare) && fullFare > 0 && (r[10] == null || Math.abs(r[10] - fullFare) > 0.001)) {
+        r[10] = fullFare;
+        gtfsFaresUpdated++;
+      }
+      const stopLen = (routeStops[i] || []).length;
+      if (fEntry.maxSeq === stopLen) {
+        const stages = buildCompactFareStages(fEntry.onMap, fEntry.maxSeq);
+        if (stages && JSON.stringify(stages) !== JSON.stringify(r[16])) {
+          r[16] = stages;
+          gtfsStagesUpdated++;
+        }
+      }
+    }
+
+    const dirBands = bandsByDir.get(dirKey);
+    const dirRanges = serviceRangeByDir.get(dirKey);
+    if (dirBands && dirBands.length) {
+      const seenB = new Set();
+      const dedup = [];
+      for (const b of dirBands) {
+        const k = `${b.mask}|${b.start}|${b.end}|${b.headwayMin}`;
+        if (seenB.has(k)) continue;
+        seenB.add(k);
+        dedup.push(b);
+      }
+      dedup.sort((a, b) => a.mask.localeCompare(b.mask) || a.start - b.start || a.end - b.end);
+      const nextBandsStr = dedup.map((b) => `${getMaskIdx(b.mask)},${b.start},${b.end},${b.headwayMin}`).join(";");
+      const nextSvcStr = dirRanges
+        ? [...dirRanges.entries()]
+            .sort((a, b) => a[0].localeCompare(b[0]))
+            .map(([m, rg]) => `${m},${rg.first},${rg.last}`)
+            .join(";")
+        : r[13];
+      if (nextBandsStr !== r[17] || nextSvcStr !== r[13]) {
+        r[17] = nextBandsStr;
+        if (nextSvcStr) r[13] = nextSvcStr;
+        gtfsSchedulesUpdated++;
+      }
+    } else if (dirRanges && dirRanges.size && !r[13]) {
+      r[13] = [...dirRanges.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([m, rg]) => `${m},${rg.first},${rg.last}`)
+        .join(";");
+      gtfsSchedulesUpdated++;
+    }
+  }
+
+  return { gtfsFaresUpdated, gtfsStagesUpdated, gtfsSchedulesUpdated };
 }
 
 export async function fetchFeed(nameTc, url, timeoutMs, retries = 4, headers) {
@@ -500,18 +823,45 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     }
   }
 
-  // Optional Transport Department ROUTE_BUS.xml fare & journey-time enrichment (server-side in GitHub Actions)
+  // Optional Transport Department ROUTE_BUS.xml fare & journey-time refresh (server-side in GitHub Actions)
   let fareSnapshotDate = base.fareSnapshotDate;
-  let tdEnrichedFares = 0, tdEnrichedTimes = 0;
+  let tdEnrichedFares = 0, tdUpdatedFares = 0, tdEnrichedTimes = 0;
+  let gtfsFaresUpdated = 0, gtfsStagesUpdated = 0, gtfsSchedulesUpdated = 0;
   if (opts.enrichTdXml) {
     onProgress("更新運輸署車費及全程時間資料中…");
     try {
       const xml = await fetchText("https://static.data.gov.hk/td/routes-fares-xml/ROUTE_BUS.xml", 45000, headers);
-      const tdRes = applyTdRouteXml(routes, xml);
+      const tdRes = applyTdRouteXml(routes, xml, { refreshExisting: Boolean(opts.refreshExistingFares) });
       if (tdRes.generatedDate) fareSnapshotDate = tdRes.generatedDate;
       tdEnrichedFares = tdRes.enrichedFares;
+      tdUpdatedFares = tdRes.updatedFares;
       tdEnrichedTimes = tdRes.enrichedTimes;
     } catch { /* non-fatal: keep existing fares/times */ }
+  }
+
+  // Optional Transport Department GTFS (pt-headway-en) sectional-fare & timetable refresh (server-side in GitHub Actions)
+  if (opts.enrichTdGtfs) {
+    onProgress("更新運輸署分段收費及時間表資料中…");
+    try {
+      const baseUrl = "https://static.data.gov.hk/td/pt-headway-en";
+      const [gtfsRoutes, fareAttributes, calendar, trips, frequencies] = await Promise.all([
+        fetchText(`${baseUrl}/routes.txt`, 45000, headers),
+        fetchText(`${baseUrl}/fare_attributes.txt`, 60000, headers),
+        fetchText(`${baseUrl}/calendar.txt`, 30000, headers),
+        fetchText(`${baseUrl}/trips.txt`, 45000, headers),
+        fetchText(`${baseUrl}/frequencies.txt`, 45000, headers),
+      ]);
+      const gtfsRes = applyTdGtfs(routes, routeStops, base.masks, {
+        routes: gtfsRoutes,
+        fareAttributes,
+        calendar,
+        trips,
+        frequencies,
+      });
+      gtfsFaresUpdated = gtfsRes.gtfsFaresUpdated;
+      gtfsStagesUpdated = gtfsRes.gtfsStagesUpdated;
+      gtfsSchedulesUpdated = gtfsRes.gtfsSchedulesUpdated;
+    } catch { /* non-fatal: keep existing sectional fares & timetables */ }
   }
 
   const withSeq = routeStops.filter((x) => x && x.length >= 2).length;
@@ -537,6 +887,10 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     nlbUpdated,
     ctbUpdated,
     tdEnrichedFares,
+    tdUpdatedFares,
     tdEnrichedTimes,
+    gtfsFaresUpdated,
+    gtfsStagesUpdated,
+    gtfsSchedulesUpdated,
   };
 }

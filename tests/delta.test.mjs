@@ -5,12 +5,18 @@ import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { APP_VERSION } from "../src/constants.js";
-import { computeCustomTransfer, connectingRoutesAtGroup, downstreamGroupsForRoutes, interchangeCandidatesAfter } from "../src/custom-planner.js";
-import { applyTdRouteXml, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
+import {
+  computeCustomTransfer,
+  connectingRoutesAtGroup,
+  downstreamGroupsForRoutes,
+  interchangeCandidatesAfter,
+  leg1AlternativeRoutes,
+} from "../src/custom-planner.js";
+import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
 import { liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
-import { boardingFare } from "../src/fares.js";
+import { boardingFare, fareStagesPrice } from "../src/fares.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
-import { generateCandidates, resolveExactEndpoint } from "../src/planner.js";
+import { generateCandidates, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
 import { initStore, store } from "../src/store.js";
 import { shouldAdoptServerData } from "../src/updater.js";
@@ -302,5 +308,152 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     assert.equal(res3.error, null);
     assert.ok(res3.trips.length > 0);
     assert.ok(res3.trips[0].best?.leg3, "3-leg custom transfer must resolve leg 3 connection");
+  });
+
+  it("v4.3: Custom Transfer Planner supports multi-route Leg 1 (up to 5) and weather coordinates", async () => {
+    const r89c = store.ROUTES.find((r) => r.route === "89C" && r.bound === "O" && r.serviceType === 1);
+    assert.ok(r89c);
+    const ic1 = interchangeCandidatesAfter(r89c.idx, 1);
+    const tate = ic1.hubs.find((h) => h.nameTc.includes("大老山隧道"));
+    assert.ok(tate);
+
+    let chosenSeq = null;
+    let alts = [];
+    for (let seq = 1; seq < tate.seq; seq++) {
+      const a = leg1AlternativeRoutes(r89c.idx, seq, tate.groupIdx, [], "");
+      if (a.length > 0) { chosenSeq = seq; alts = a; break; }
+    }
+    assert.ok(chosenSeq != null && alts.length > 0, "Expected at least one alternative Leg 1 route heading to 大老山隧道");
+
+    const conn89d = connectingRoutesAtGroup(tate.groupIdx, ["89C"], "89D");
+    const conn74x = connectingRoutesAtGroup(tate.groupIdx, ["89C"], "74X");
+    assert.ok(conn89d.length > 0 && conn74x.length > 0);
+
+    const res = await computeCustomTransfer({
+      leg1RouteIdx: r89c.idx,
+      leg1ExtraRouteIdxs: [alts[0].routeIdx],
+      leg1BoardSeq: chosenSeq,
+      interchange1GroupIdx: tate.groupIdx,
+      leg2RouteIdxs: [conn89d[0].routeIdx, conn74x[0].routeIdx],
+      useLeg3: false,
+      mode: "leave",
+      timeVal: "2026-12-15T09:00",
+    });
+    assert.equal(res.error, null);
+    assert.equal(res.meta.leg1Routes.length, 2);
+    assert.ok(res.meta.board1?.lat && res.meta.ic1?.lat, "Weather coordinates must be returned in meta");
+    assert.ok(res.trips.length > 0);
+    assert.equal(res.trips.filter((t) => t.isOverallBest).length, 1, "Exactly one trip should be marked overall best when multi-route Leg 1 is used");
+  });
+
+  it("v4.3: Automated TD Fare Refresh updates changed fares (ROUTE_BUS.xml) and sectional fares/schedules (TD GTFS)", () => {
+    const sampleXml = `<?xml version="1.0" encoding="UTF-8"?>
+      <dataroot generated="2026-12-20T08:00:00">
+        <ROUTE>
+          <COMPANY_CODE>KMB</COMPANY_CODE>
+          <ROUTE_NAMEC>1</ROUTE_NAMEC>
+          <SPECIAL_TYPE>0</SPECIAL_TYPE>
+          <JOURNEY_TIME>48</JOURNEY_TIME>
+          <LOC_START_NAMEC>竹園邨</LOC_START_NAMEC>
+          <LOC_END_NAMEC>尖沙咀碼頭</LOC_END_NAMEC>
+          <FULL_FARE>7.2</FULL_FARE>
+        </ROUTE>
+      </dataroot>`;
+    const routes = [
+      ["KMB|1|O|1", "KMB", "KMB", "1", "O", 1, "竹園邨", "CHUK YUEN ESTATE", "尖沙咀碼頭", "STAR FERRY", 6.7, null, 46, "", "kmb", null, null, ""],
+      ["KMB|1|O|2", "KMB", "KMB", "1", "O", 2, "竹園邨", "CHUK YUEN ESTATE", "尖沙咀碼頭", "STAR FERRY", 6.7, null, 46, "", "kmb", null, null, ""],
+    ];
+    const xmlRes = applyTdRouteXml(routes, sampleXml, { refreshExisting: true });
+    assert.equal(xmlRes.updatedFares, 1);
+    assert.equal(routes[0][10], 7.2, "Regular route full fare must refresh to new official TD price");
+    assert.equal(routes[0][12], 48, "Regular route journey time must refresh");
+    assert.equal(routes[1][10], 6.7, "Special serviceType > 1 must not be clobbered by regular route XML");
+
+    const onMap = new Map([
+      [1, new Map([[2, 4.0], [3, 4.0], [4, 7.2], [5, 7.2]])],
+      [2, new Map([[3, 4.0], [4, 7.2], [5, 7.2]])],
+      [3, new Map([[4, 5.8], [5, 5.8]])],
+      [4, new Map([[5, 5.8]])],
+    ]);
+    const stages = buildCompactFareStages(onMap, 5);
+    assert.ok(stages && stages.maxSeq === 5 && stages.groups.length === 2);
+    const mockR = { stopIdxs: [0, 1, 2, 3, 4], fareStages: stages };
+    assert.equal(fareStagesPrice(mockR, 1, 3), 4.0);
+    assert.equal(fareStagesPrice(mockR, 2, 3), 4.0);
+    assert.equal(fareStagesPrice(mockR, 2, 4), 7.2);
+    assert.equal(fareStagesPrice(mockR, 3, 5), 5.8);
+    assert.equal(fareStagesPrice(mockR, 4, 5), 5.8);
+
+    const gtfsRoutes = [
+      ["KMB|1|O|1", "KMB", "KMB", "1", "O", 1, "竹園邨", "CHUK YUEN ESTATE", "尖沙咀碼頭", "STAR FERRY", 6.7, null, 46, "", "kmb", null, null, ""],
+      ["KMB|1|I|1", "KMB", "KMB", "1", "I", 1, "尖沙咀碼頭", "STAR FERRY", "竹園邨", "CHUK YUEN ESTATE", 6.7, null, 46, "", "kmb", null, null, ""],
+    ];
+    const gtfsRouteStops = [[1, 2, 3, 4, 5], [5, 4, 1]];
+    const masks = ["1111100"];
+    const gtfsRes = applyTdGtfs(gtfsRoutes, gtfsRouteStops, masks, {
+      routes: "route_id,agency_id,route_short_name,route_long_name,route_type\n1001,KMB,1,CHUK YUEN ESTATE - STAR FERRY,3\n",
+      fareAttributes: [
+        "fare_id,price,currency_type,payment_method,transfers,agency_id",
+        "1001-1-1-2,7.2,HKD,0,0,KMB",
+        "1001-1-1-3,7.2,HKD,0,0,KMB",
+        "1001-1-1-4,7.2,HKD,0,0,KMB",
+        "1001-1-1-5,7.2,HKD,0,0,KMB",
+        "1001-1-2-3,7.2,HKD,0,0,KMB",
+        "1001-1-2-4,7.2,HKD,0,0,KMB",
+        "1001-1-2-5,7.2,HKD,0,0,KMB",
+        "1001-1-3-4,5.8,HKD,0,0,KMB",
+        "1001-1-3-5,5.8,HKD,0,0,KMB",
+        "1001-1-4-5,5.8,HKD,0,0,KMB",
+        "1001-2-1-2,7.2,HKD,0,0,KMB",
+        "1001-2-1-3,7.2,HKD,0,0,KMB",
+        "1001-2-1-4,7.2,HKD,0,0,KMB",
+        "1001-2-1-5,7.2,HKD,0,0,KMB",
+      ].join("\n"),
+      calendar: "service_id,monday,tuesday,wednesday,thursday,friday,saturday,sunday,start_date,end_date\n287,1,1,1,1,1,0,0,20200101,20991231\n",
+      trips: "route_id,service_id,trip_id\n1001,287,1001-1-287-0535\n",
+      frequencies: "trip_id,start_time,end_time,headway_secs\n1001-1-287-0535,05:35:00,09:00:00,600\n",
+    });
+    assert.equal(gtfsRes.gtfsFaresUpdated, 2);
+    assert.equal(gtfsRes.gtfsStagesUpdated, 1);
+    assert.equal(gtfsRes.gtfsSchedulesUpdated, 1);
+    assert.equal(gtfsRoutes[0][10], 7.2);
+    assert.deepEqual(gtfsRoutes[0][16], {
+      maxSeq: 5,
+      groups: [
+        { from: 1, to: 2, off: [[2, 7.2]] },
+        { from: 3, to: 4, off: [[4, 5.8]] },
+      ],
+    });
+    assert.equal(gtfsRoutes[0][13], "1111100,335,540");
+    assert.equal(gtfsRoutes[0][17], "0,335,540,10");
+    assert.equal(gtfsRoutes[1][10], 7.2);
+    assert.equal(gtfsRoutes[1][16], null, "Mismatched stop count must skip fareStages safely");
+  });
+
+  it("v4.3: after-midnight band lookup finds late-night tail before next morning, and marks true last bus with no next-day backup", async () => {
+    const r87d = store.ROUTES.find((r) => r.route === "87D" && r.destTc.includes("錦英"));
+    assert.ok(r87d);
+    // At 00:08 HKT, nextDepartureFromBands must find the after-midnight tail (<= 00:30), NOT wrap to 06:00!
+    const afterMid = nextDepartureFromBands(r87d, parseHktDateTimeLocal("2026-12-15T00:08"));
+    assert.ok(afterMid && afterMid.dep.getTime() < parseHktDateTimeLocal("2026-12-15T01:00").getTime(), "Expected after-midnight departure before 01:00");
+
+    // On a true last-bus transfer (281A -> 87D at 海防道 around 00:25), 87D's last bus must be flagged isLast with backup=null
+    const r281a = store.ROUTES.find((r) => r.route === "281A" && r.stopIdxs.some((si) => store.STOPS[si].nameTc.includes("海防道")));
+    assert.ok(r281a);
+    const haiphongStopIdx = r281a.stopIdxs.find((si) => store.STOPS[si].nameTc.includes("海防道"));
+    const haiphongGroup = store.groupByStopIdx.get(haiphongStopIdx);
+    const resLate = await computeCustomTransfer({
+      leg1RouteIdx: r281a.idx,
+      leg1BoardSeq: 1,
+      interchange1GroupIdx: haiphongGroup.idx,
+      leg2RouteIdxs: [r87d.idx],
+      useLeg3: false,
+      mode: "leave",
+      timeVal: "2026-12-15T00:15",
+    });
+    assert.equal(resLate.error, null);
+    const lastLeg2Trip = resLate.trips.find((t) => t.best?.leg2?.isLast);
+    assert.ok(lastLeg2Trip, "Expected last 87D bus near 00:30 to be marked isLast");
+    assert.equal(lastLeg2Trip.best.leg2.backup, null, "Last bus must not show next morning's 06:00 bus as a backup");
   });
 });

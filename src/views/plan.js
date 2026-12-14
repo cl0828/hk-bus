@@ -573,7 +573,7 @@ function bindPlanSubModeToggle($app) {
     b.addEventListener("click", () => {
       if (state.planSubMode === b.dataset.plansubmode) return;
       state.planSubMode = b.dataset.plansubmode;
-      triggerRender();
+      triggerRender({ scrollTop: true });
     });
   });
 }

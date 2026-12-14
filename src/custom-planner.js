@@ -1,10 +1,11 @@
 // Custom Transfer Planner (自訂轉車):
 // Supports 2 legs (1 transfer) or 3 legs (2 transfers) with multi-route selection
-// (up to 5 candidate routes on Leg 2 and Leg 3) so the app evaluates live ETAs /
-// timetables across all selected connecting routes and highlights the best match.
+// (up to 5 candidate routes on Leg 1, Leg 2, and Leg 3) so the app evaluates live
+// ETAs / timetables across all selected combinations and highlights the best match.
 import { liveEtasAtStop } from "./eta.js";
 import { legFare } from "./fares.js";
 import { legRideMin, nextDepartureFromBands } from "./planner.js";
+import { firstLastForEta } from "./services.js";
 import { effTotalStops, nearbyGroupsOf, store } from "./store.js";
 import { flat, haversineM, mapLimit, parseHktDateTimeLocal } from "./utils.js";
 
@@ -200,9 +201,38 @@ export function downstreamGroupsForRoutes(routeIdxs, boardGroupIdx) {
   return { hubs, all };
 }
 
+// Alternative Leg 1 routes that can be boarded at (or within 300 m of) primaryRouteIdx's boarding stop
+// AND also stop at interchange1GroupIdx strictly after boarding.
+export function leg1AlternativeRoutes(primaryRouteIdx, boardSeq, interchange1GroupIdx, excludeRouteIdxs = [], query = "") {
+  const { ROUTES, STOPS, groupByStopIdx } = store;
+  const rPrimary = ROUTES[primaryRouteIdx];
+  if (!rPrimary || !boardSeq || interchange1GroupIdx == null) return [];
+  const boardStopIdx = rPrimary.stopIdxs[boardSeq - 1];
+  const boardGroup = groupByStopIdx.get(boardStopIdx);
+  if (!boardGroup) return [];
+
+  const excludedIdxs = new Set([primaryRouteIdx, ...(excludeRouteIdxs || [])]);
+  const cands = connectingRoutesAtGroup(boardGroup.idx, [], query);
+  const out = [];
+  for (const item of cands) {
+    if (excludedIdxs.has(item.routeIdx)) continue;
+    const alight1 = routeAlightInfoAtGroup(item.r, interchange1GroupIdx, item.seq);
+    if (!alight1) continue;
+    out.push({
+      ...item,
+      boardNameTc: STOPS[item.stopIdx].nameTc,
+      alightSeq: alight1.seq,
+    });
+  }
+  return out;
+}
+
+const MAX_SESSION_GAP_MS = 120 * 60000;
+
 // Fetch live ETAs once per (routeIdx, stopIdx) and resolve departures from either live ETAs or GTFS bands.
+// Marks last-bus departures accurately and never treats next-morning (>120 min gap) buses as same-session backups.
 function buildDepartureLookup(nowMs, liveMap) {
-  return (r, stopIdx, readyDate, count = 2) => {
+  return (r, stopIdx, readyDate, count = 2, seq = 1) => {
     const readyMs = readyDate.getTime();
     const out = [];
     const liveKey = `${r.idx}|${stopIdx}`;
@@ -211,18 +241,37 @@ function buildDepartureLookup(nowMs, liveMap) {
       for (const e of liveRes.etas) {
         const t = Date.parse(e.eta);
         if (Number.isFinite(t) && t >= readyMs - 30000) {
-          out.push({ dep: new Date(t), basis: "live", rmk: e.rmk || "" });
+          if (out.length && t - out[out.length - 1].dep.getTime() > MAX_SESSION_GAP_MS) break;
+          out.push({ dep: new Date(t), basis: "live", rmk: e.rmk || "", isLast: false });
           if (out.length >= count) break;
         }
       }
     }
+    const offsetMin = seq > 1 && r.stopIdxs.length > 1 && r.journeyMin != null
+      ? Math.round((r.journeyMin * (seq - 1)) / (r.stopIdxs.length - 1))
+      : 0;
+    const nextSchedAfter = (afterDate) => {
+      const termCursor = new Date(afterDate.getTime() - offsetMin * 60000);
+      const sd = nextDepartureFromBands(r, termCursor);
+      if (!sd) return null;
+      return {
+        dep: new Date(sd.dep.getTime() + offsetMin * 60000),
+        headwayMin: sd.headwayMin,
+        lastDep: new Date(sd.lastDep.getTime() + offsetMin * 60000),
+      };
+    };
+
     if (out.length < count) {
       let cursor = out.length ? new Date(out[out.length - 1].dep.getTime() + 60000) : readyDate;
       for (let guard = 0; guard < 6 && out.length < count; guard++) {
-        const sd = nextDepartureFromBands(r, cursor);
+        const sd = nextSchedAfter(cursor);
         if (!sd) break;
+        if (out.length && sd.dep.getTime() - out[out.length - 1].dep.getTime() > MAX_SESSION_GAP_MS) {
+          out[out.length - 1].isLast = true;
+          break;
+        }
         if (!out.some((x) => Math.abs(x.dep.getTime() - sd.dep.getTime()) < 60000)) {
-          out.push({ dep: sd.dep, basis: "scheduled", rmk: "" });
+          out.push({ dep: sd.dep, basis: "scheduled", rmk: "", isLast: false });
         }
         const nextMs = sd.dep.getTime() + sd.headwayMin * 60000;
         if (nextMs <= sd.lastDep.getTime()) {
@@ -232,6 +281,24 @@ function buildDepartureLookup(nowMs, liveMap) {
         }
       }
     }
+
+    // Annotate isLast for every departure (remark, timetable end-of-service, or >120 min gap to next bus)
+    for (let i = 0; i < out.length; i++) {
+      const d = out[i];
+      const byRemark = /最後班次/.test(d.rmk || "") && !/已過/.test(d.rmk || "");
+      const byService = firstLastForEta(r, seq, d.dep.getTime()).isLast;
+      let byNoNext = false;
+      if (i === out.length - 1 && !byRemark && !byService && r.bands.length) {
+        const afterNext = nextSchedAfter(new Date(d.dep.getTime() + 60000));
+        if (!afterNext || afterNext.dep.getTime() - d.dep.getTime() > MAX_SESSION_GAP_MS) {
+          byNoNext = true;
+        }
+      }
+      if (byRemark || byService || byNoNext) d.isLast = true;
+    }
+    // If an earlier departure is already marked isLast, drop any trailing departures after it
+    const lastIdx = out.findIndex((d) => d.isLast);
+    if (lastIdx >= 0 && lastIdx < out.length - 1) out.length = lastIdx + 1;
     return out;
   };
 }
@@ -251,10 +318,45 @@ export async function computeCustomTransfer(cfg) {
     return { error: "請先揀好第 1 程路線、上車站、轉車站及最少 1 條第 2 程路線。" };
   }
 
-  const alight1 = routeAlightInfoAtGroup(r1, cfg.interchange1GroupIdx, cfg.leg1BoardSeq);
-  if (!alight1) return { error: "第 1 程唔經所選轉車站，請重新選擇。" };
+  const alight1Primary = routeAlightInfoAtGroup(r1, cfg.interchange1GroupIdx, cfg.leg1BoardSeq);
+  if (!alight1Primary) return { error: "第 1 程唔經所選轉車站，請重新選擇。" };
   const board1StopIdx = r1.stopIdxs[cfg.leg1BoardSeq - 1];
+  const board1Stop = STOPS[board1StopIdx];
+  const board1Group = store.groupByStopIdx.get(board1StopIdx);
   const ic1Group = GROUPS[cfg.interchange1GroupIdx];
+
+  // Resolve primary + optional extra Leg 1 candidate routes (up to MAX_CUSTOM_LEG_ROUTES total)
+  const leg1Specs = [
+    {
+      r: r1,
+      boardSeq: cfg.leg1BoardSeq,
+      boardStopIdx: board1StopIdx,
+      boardNameTc: board1Stop.nameTc,
+      walkM: 0,
+      walkMin: 0,
+      alight1: alight1Primary,
+    },
+  ];
+  const seenLeg1 = new Set([r1.idx]);
+  for (const extraIdx of (cfg.leg1ExtraRouteIdxs || []).slice(0, MAX_CUSTOM_LEG_ROUTES - 1)) {
+    if (seenLeg1.has(extraIdx)) continue;
+    const rx = ROUTES[extraIdx];
+    if (!rx || !board1Group) continue;
+    const b = routeBoardInfoAtGroup(rx, board1Group.idx);
+    if (!b) continue;
+    const al = routeAlightInfoAtGroup(rx, cfg.interchange1GroupIdx, b.seq);
+    if (!al) continue;
+    seenLeg1.add(extraIdx);
+    leg1Specs.push({
+      r: rx,
+      boardSeq: b.seq,
+      boardStopIdx: b.stopIdx,
+      boardNameTc: STOPS[b.stopIdx].nameTc,
+      walkM: b.walkM,
+      walkMin: b.walkMin,
+      alight1: al,
+    });
+  }
 
   const useLeg3 = Boolean(cfg.useLeg3 && cfg.interchange2GroupIdx != null && (cfg.leg3RouteIdxs || []).length);
   const ic2Group = useLeg3 ? GROUPS[cfg.interchange2GroupIdx] : null;
@@ -296,7 +398,7 @@ export async function computeCustomTransfer(cfg) {
   const liveMap = new Map();
   if (nearTerm) {
     const jobs = [
-      { r: r1, stopIdx: board1StopIdx },
+      ...leg1Specs.map((s) => ({ r: s.r, stopIdx: s.boardStopIdx })),
       ...leg2Specs.map((s) => ({ r: s.r, stopIdx: s.board.stopIdx })),
       ...leg3Specs.map((s) => ({ r: s.r, stopIdx: s.board.stopIdx })),
     ];
@@ -312,7 +414,9 @@ export async function computeCustomTransfer(cfg) {
   // Determine start search timestamp (back-calculate for "arrive" mode)
   let searchStart = mode === "leave" && target ? target : now;
   if (mode === "arrive" && target) {
-    const estRide1 = legRideMin(r1, cfg.leg1BoardSeq, alight1.seq) ?? 20;
+    const estRide1 = Math.max(
+      ...leg1Specs.map((s) => legRideMin(s.r, s.boardSeq, s.alight1.seq) ?? 20),
+    );
     let estRest = 10;
     if (useLeg3) {
       const sample2 = leg2Specs.find((s) => s.alightAtIc2);
@@ -327,31 +431,54 @@ export async function computeCustomTransfer(cfg) {
     searchStart = new Date(Math.max(nowMs, roughStartMs));
   }
 
-  const leg1Deps = lookupDeps(r1, board1StopIdx, searchStart, 3);
-  if (!leg1Deps.length) {
+  const perLeg1Count = leg1Specs.length > 1 ? 2 : 3;
+  const leg1Departures = [];
+  for (const s1 of leg1Specs) {
+    const deps = lookupDeps(s1.r, s1.boardStopIdx, searchStart, perLeg1Count, s1.boardSeq);
+    for (const d1 of deps) leg1Departures.push({ s1, d1 });
+  }
+  leg1Departures.sort((a, b) => a.d1.dep.getTime() - b.d1.dep.getTime());
+
+  const meta = {
+    r1,
+    leg1Routes: leg1Specs.map((s) => s.r),
+    board1NameTc: board1Stop.nameTc,
+    ic1NameTc: ic1Group.nameTc,
+    ic2NameTc: ic2Group?.nameTc || null,
+    finalAlightNameTc: finalAlightGroup?.nameTc || null,
+    board1: { nameTc: board1Stop.nameTc, lat: board1Stop.lat, lng: board1Stop.lng },
+    ic1: { nameTc: ic1Group.nameTc, lat: ic1Group.lat, lng: ic1Group.lng },
+    ic2: ic2Group ? { nameTc: ic2Group.nameTc, lat: ic2Group.lat, lng: ic2Group.lng } : null,
+    finalAlight: finalAlightGroup ? { nameTc: finalAlightGroup.nameTc, lat: finalAlightGroup.lat, lng: finalAlightGroup.lng } : null,
+    useLeg3,
+  };
+
+  if (!leg1Departures.length) {
+    const names = leg1Specs.map((s) => s.r.route).join("／");
     return {
       error: null,
       trips: [],
-      messageTc: `所選時間暫時搵唔到 ${r1.route} 嘅班次（可能未開出、已過尾班車或當日無服務）。`,
-      meta: { r1, board1NameTc: STOPS[board1StopIdx].nameTc, ic1NameTc: ic1Group.nameTc, ic2NameTc: ic2Group?.nameTc || null, finalAlightNameTc: finalAlightGroup?.nameTc || null, useLeg3 },
+      messageTc: `所選時間暫時搵唔到 ${names} 嘅班次（可能未開出、已過尾班車或當日無服務）。`,
+      meta,
     };
   }
 
-  const trips = [];
-  for (const d1 of leg1Deps) {
-    const ride1 = legRideMin(r1, cfg.leg1BoardSeq, alight1.seq, d1.dep) ?? 10;
+  const allTrips = [];
+  for (const { s1, d1 } of leg1Departures) {
+    const curR1 = s1.r;
+    const ride1 = legRideMin(curR1, s1.boardSeq, s1.alight1.seq, d1.dep) ?? 10;
     const arr1 = new Date(d1.dep.getTime() + ride1 * 60000);
-    const fare1 = legFare(r1, cfg.leg1BoardSeq, alight1.seq, d1.dep);
+    const fare1 = legFare(curR1, s1.boardSeq, s1.alight1.seq, d1.dep);
 
     const options = [];
     for (const s2 of leg2Specs) {
       if (useLeg3 && !s2.alightAtIc2) continue;
       const walk1Min = s2.board.walkMin;
       const ready2 = new Date(arr1.getTime() + Math.max(2, walk1Min) * 60000);
-      const deps2 = lookupDeps(s2.r, s2.board.stopIdx, ready2, 2);
+      const deps2 = lookupDeps(s2.r, s2.board.stopIdx, ready2, 2, s2.board.seq);
       if (!deps2.length || deps2[0].dep.getTime() - ready2.getTime() > 120 * 60000) continue;
       const dep2 = deps2[0];
-      const backup2 = deps2[1] || null;
+      const backup2 = !dep2.isLast && deps2[1] && deps2[1].dep.getTime() - dep2.dep.getTime() <= MAX_SESSION_GAP_MS ? deps2[1] : null;
       const wait1Min = Math.max(0, Math.round((dep2.dep.getTime() - arr1.getTime()) / 60000) - walk1Min);
 
       if (!useLeg3) {
@@ -362,9 +489,9 @@ export async function computeCustomTransfer(cfg) {
           : legFare(s2.r, s2.board.seq, s2.r.stopIdxs.length, dep2.dep);
         const totalFare = fare1 && fare2 ? Math.round((fare1.fare + fare2.fare) * 10) / 10 : null;
         const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
-        const sameGroupCo = r1.co === s2.r.co || (["KMB", "LWB"].includes(r1.co) && ["KMB", "LWB"].includes(s2.r.co));
+        const sameGroupCo = curR1.co === s2.r.co || (["KMB", "LWB"].includes(curR1.co) && ["KMB", "LWB"].includes(s2.r.co));
         options.push({
-          leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, fare: fare2 },
+          leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, fare: fare2 },
           leg3: null,
           arrFinal,
           totalMin,
@@ -382,10 +509,10 @@ export async function computeCustomTransfer(cfg) {
         for (const s3 of leg3Specs) {
           const walk2Min = s3.board.walkMin;
           const ready3 = new Date(arr2.getTime() + Math.max(2, walk2Min) * 60000);
-          const deps3 = lookupDeps(s3.r, s3.board.stopIdx, ready3, 2);
+          const deps3 = lookupDeps(s3.r, s3.board.stopIdx, ready3, 2, s3.board.seq);
           if (!deps3.length || deps3[0].dep.getTime() - ready3.getTime() > 120 * 60000) continue;
           const dep3 = deps3[0];
-          const backup3 = deps3[1] || null;
+          const backup3 = !dep3.isLast && deps3[1] && deps3[1].dep.getTime() - dep3.dep.getTime() <= MAX_SESSION_GAP_MS ? deps3[1] : null;
           const wait2Min = Math.max(0, Math.round((dep3.dep.getTime() - arr2.getTime()) / 60000) - walk2Min);
           const ride3 = s3.alightFinal ? legRideMin(s3.r, s3.board.seq, s3.alightFinal.seq, dep3.dep) : null;
           const arrFinal = ride3 != null ? new Date(dep3.dep.getTime() + ride3 * 60000) : null;
@@ -394,11 +521,11 @@ export async function computeCustomTransfer(cfg) {
             : legFare(s3.r, s3.board.seq, s3.r.stopIdxs.length, dep3.dep);
           const totalFare = fare1 && fare2 && fare3 ? Math.round((fare1.fare + fare2.fare + fare3.fare) * 10) / 10 : null;
           const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
-          const cos = [r1.co, s2.r.co, s3.r.co];
+          const cos = [curR1.co, s2.r.co, s3.r.co];
           const bbiNote = cos.some((c, idx) => idx > 0 && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
           options.push({
-            leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2 },
-            leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3 },
+            leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2 },
+            leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, isLast: Boolean(dep3.isLast), backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3 },
             arrFinal,
             totalMin,
             totalWaitMin: wait1Min + wait2Min,
@@ -413,29 +540,53 @@ export async function computeCustomTransfer(cfg) {
     }
 
     options.sort((a, b) => Number(a.late) - Number(b.late) || a.sortKeyMs - b.sortKeyMs || a.totalWaitMin - b.totalWaitMin);
-    trips.push({
+    allTrips.push({
+      r1: curR1,
+      board1NameTc: s1.boardNameTc,
+      board1WalkM: s1.walkM,
+      board1WalkMin: s1.walkMin,
       dep1: d1.dep,
       basis1: d1.basis,
       rmk1: d1.rmk,
+      isLast1: Boolean(d1.isLast),
       ride1,
       arr1,
       fare1,
       best: options[0] || null,
       alternatives: options.slice(1, 5),
+      isOverallBest: false,
     });
+  }
+
+  // Pick up to 4 trips when multi-route Leg 1 is active (always preserving the overall best connection),
+  // or 3 trips for single-route Leg 1.
+  let trips = allTrips;
+  const maxTrips = leg1Specs.length > 1 ? 4 : 3;
+  const validTrips = allTrips.filter((t) => t.best);
+  let winner = null;
+  if (validTrips.length) {
+    winner = [...validTrips].sort(
+      (a, b) =>
+        Number(a.best.late) - Number(b.best.late)
+        || a.best.sortKeyMs - b.best.sortKeyMs
+        || a.best.totalWaitMin - b.best.totalWaitMin
+        || a.dep1.getTime() - b.dep1.getTime(),
+    )[0];
+    if (leg1Specs.length > 1) winner.isOverallBest = true;
+  }
+  if (allTrips.length > maxTrips) {
+    const picked = allTrips.slice(0, maxTrips);
+    if (winner && !picked.includes(winner)) {
+      picked[picked.length - 1] = winner;
+      picked.sort((a, b) => a.dep1.getTime() - b.dep1.getTime());
+    }
+    trips = picked;
   }
 
   return {
     error: null,
     trips,
     evaluatedAt: Date.now(),
-    meta: {
-      r1,
-      board1NameTc: STOPS[board1StopIdx].nameTc,
-      ic1NameTc: ic1Group.nameTc,
-      ic2NameTc: ic2Group?.nameTc || null,
-      finalAlightNameTc: finalAlightGroup?.nameTc || null,
-      useLeg3,
-    },
+    meta,
   };
 }

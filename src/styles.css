@@ -330,7 +330,7 @@ h2 { font-size: 19px; margin: 24px 0 12px; }
   padding-bottom: env(safe-area-inset-bottom);
   z-index: 1300;
 }
-body.kbopen #tabbar, body.kbopen .comparebar { display: none; }
+body.kbopen .comparebar { display: none; }
 #tabbar button { flex: 1; padding: 13px 0 11px; font-size: 17px; font-weight: 700; color: var(--dim); }
 #tabbar button.on { color: var(--accent); }
 
@@ -663,4 +663,18 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
   font-variant-numeric: tabular-nums;
 }
 .fullselect { width: 100%; margin: 6px 0; }
+.picklist-scroll { max-height: 220px; overflow-y: auto; padding-right: 2px; }
+.custom-crumb {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  font-size: 13px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--surface2);
+  margin: 8px 0 4px;
+  line-height: 1.5;
+}
+.custom-crumb .step-pending { color: var(--accent); font-weight: 700; }
 

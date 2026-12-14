@@ -26,8 +26,10 @@ if (!validDataShape(base)) {
 console.log(`base: data.json builtAt=${base.builtAt} routes=${base.routes.length} stops=${base.stops.length}`);
 
 const result = await rebuildDataFromOfficial(base, (t) => console.log(t), {
-  headers: { "user-agent": "hk-bus-data-builder/4.2 (GitHub Actions; official open data)" },
+  headers: { "user-agent": "hk-bus-data-builder/4.3 (GitHub Actions; official open data)" },
   enrichTdXml: true,
+  refreshExistingFares: true,
+  enrichTdGtfs: true,
 });
 
 writeFileSync(DATA_JSON, JSON.stringify(result.data));
@@ -35,6 +37,7 @@ console.log(
   `data.json written: builtAt=${result.data.builtAt} routes=${result.routeCount} stops=${result.stopCount}`
   + ` updatedSeqs=${result.updatedSeqs} addedRoutes=${result.addedRoutes}`
   + ` kmbSeq=${result.kmbSeqUpdated} nlb=${result.nlbUpdated} ctb=${result.ctbUpdated}`
-  + ` tdFares=${result.tdEnrichedFares} tdTimes=${result.tdEnrichedTimes}`
+  + ` tdFares=${result.tdEnrichedFares}(+${result.tdUpdatedFares}upd) tdTimes=${result.tdEnrichedTimes}`
+  + ` gtfsFares=${result.gtfsFaresUpdated} gtfsStages=${result.gtfsStagesUpdated} gtfsSched=${result.gtfsSchedulesUpdated}`
   + (result.partialNote ? ` partial: ${result.partialNote}` : " full update"),
 );

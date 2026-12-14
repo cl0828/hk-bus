@@ -5,7 +5,7 @@
 //  * Leaflet CDN assets: cache-first once fetched.
 //  * Live APIs (KMB/CTB/NLB/HKO/TD/OSRM): network-only (never stale live ETAs).
 
-const CACHE_NAME = "hkbus-shell-v4.2";
+const CACHE_NAME = "hkbus-shell-v4.3.3";
 
 const SHELL_ASSETS = [
   "./",
@@ -86,9 +86,10 @@ self.addEventListener("fetch", (event) => {
   // Only cache same-origin app shell & static data files
   if (url.origin !== self.location.origin) return;
 
-  // Network-first with Cache fallback for same-origin app shell & data.json/notices.json
+  // Network-first (revalidating HTTP cache) with Cache fallback for same-origin app shell & data.json/notices.json
+  const netReq = url.pathname.endsWith(".json") ? req : new Request(req, { cache: "no-cache" });
   event.respondWith(
-    fetch(req)
+    fetch(netReq)
       .then((res) => {
         if (res.ok && res.type === "basic") {
           const clone = res.clone();

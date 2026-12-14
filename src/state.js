@@ -39,7 +39,9 @@ export const state = {
   // Custom Transfer Planner state (preserved across tab switches)
   customPlan: {
     leg1RouteIdx: null,
+    leg1ExtraRouteIdxs: [],
     leg1Query: "",
+    leg1ExtraQuery: "",
     leg1BoardSeq: null,
     interchange1GroupIdx: null,
     leg2RouteIdxs: [],
@@ -73,8 +75,8 @@ export function setRenderCallback(fn) {
   renderCallback = fn;
 }
 
-export function triggerRender() {
-  if (renderCallback) renderCallback();
+export function triggerRender(opts) {
+  if (renderCallback) renderCallback(opts);
 }
 
 export function registerCleanup(fn) {
@@ -120,7 +122,7 @@ export function navigate(nextView, nextTab, replace) {
       state.navDepth++;
     }
   }
-  triggerRender();
+  triggerRender({ scrollTop: true });
 }
 
 export function goBack() {
