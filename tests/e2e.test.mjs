@@ -241,10 +241,10 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
     }
   });
 
-  it("supports HTTP 206 Range probe on index.html for v4.0 version update prompt", () => {
+  it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.0"'));
+    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.1"'));
   });
 });
 
@@ -309,7 +309,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.0 · 2026-12-14"));
+      assert.ok(appEl.innerHTML.includes("版本 v4.1 · 2026-12-14"));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();

@@ -3,7 +3,7 @@ import { loadNotices } from "./notices.js";
 import { runViewCleanups, setRenderCallback, setTab, state } from "./state.js";
 import { loadCachedBusData, lsGet, lsRemove, lsSet, saveCachedBusData } from "./storage.js";
 import { initStore, store } from "./store.js";
-import { applyNewData, bindDataUpdater, fetchSameOriginData } from "./updater.js";
+import { applyNewData, bindDataUpdater, fetchSameOriginData, shouldAdoptServerData } from "./updater.js";
 import { esc, fetchJson, fmtHktStamp } from "./utils.js";
 import { footerHtml, renderAbout } from "./views/about.js";
 import { renderBoard } from "./views/board.js";
@@ -241,10 +241,10 @@ async function boot() {
     loadWeather();
     // Defer notice check slightly so initial route/fav ETA fetches get full bandwidth
     setTimeout(() => loadNotices(), 800);
-    // Background freshness check against same-origin data.json (non-blocking)
+    // Background freshness check against same-origin data.json (also heals any old partial browser cache)
     if (!state.offlineMode) {
       fetchSameOriginData().then(async (fresh) => {
-        if (fresh && fresh.builtAt > cached.builtAt) {
+        if (shouldAdoptServerData(fresh, cached)) {
           await saveCachedBusData(fresh);
           const freshNote = "網站最新資料" + (fresh.partialNote ? `，${fresh.partialNote}` : "");
           applyNewData(fresh, freshNote);

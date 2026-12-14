@@ -10,6 +10,7 @@ import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../sr
 import { generateCandidates, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
 import { initStore, store } from "../src/store.js";
+import { shouldAdoptServerData } from "../src/updater.js";
 import { cleanName, fold, parseHktDateTimeLocal, validDataShape } from "../src/utils.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -164,5 +165,22 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("updater heals a partial cache from clean same-origin data.json and never hits KMB bulk feed in browser", () => {
+    const cleanServer = { ...rawData, builtAt: "2026-12-13T23:55:32.615Z", partialNote: "" };
+    const partialNewerCache = {
+      ...rawData,
+      builtAt: "2026-12-14T10:00:00.000Z",
+      partialNote: "部分更新：九巴站序資料未能更新（網絡錯誤，沿用現有九巴站序，新增路線方向未加入）",
+    };
+    const cleanNewerCache = { ...rawData, builtAt: "2026-12-14T10:00:00.000Z", partialNote: "" };
+
+    assert.equal(shouldAdoptServerData(cleanServer, partialNewerCache), true, "Clean server data.json must heal a newer partial cache");
+    assert.equal(shouldAdoptServerData(cleanServer, cleanNewerCache), false, "Older server data must not overwrite a newer clean cache");
+
+    const updaterSrc = readFileSync(join(ROOT, "src/updater.js"), "utf8");
+    assert.equal(updaterSrc.includes("data-builder.js"), false, "Browser updater must not bundle/call KMB bulk feed downloader");
+    assert.equal(updaterSrc.includes("data.etabus.gov.hk"), false, "Browser updater must not fetch KMB bulk endpoints directly");
   });
 });

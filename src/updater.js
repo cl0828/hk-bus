@@ -1,4 +1,3 @@
-import { rebuildDataFromOfficial } from "./data-builder.js";
 import { clearEtaCache } from "./eta.js";
 import { clearFareCache } from "./fares.js";
 import { invalidateFavouritesCache } from "./favourites.js";
@@ -26,6 +25,16 @@ export async function fetchSameOriginData() {
   } catch {
     return null;
   }
+}
+
+// Decide whether same-origin data.json should replace the currently loaded dataset:
+// true if data.json is newer OR if it is a clean full build healing a partial cache.
+export function shouldAdoptServerData(serverData, currentData) {
+  if (!serverData || !validDataShape(serverData) || !serverData.builtAt) return false;
+  if (!currentData || !currentData.builtAt) return true;
+  if (serverData.builtAt > currentData.builtAt) return true;
+  if (Boolean(currentData.partialNote) && !serverData.partialNote) return true;
+  return false;
 }
 
 export function showUpdateToast(text) {
@@ -67,45 +76,36 @@ export function bindDataUpdater() {
     say(" 更新資料中…檢查網站資料檔案中…");
     if (btn) { btn.disabled = true; btn.textContent = "更新中…"; }
     try {
+      // Read same-origin data.json built server-side by GitHub Actions.
+      // We intentionally do NOT call KMB bulk feeds directly from the browser
+      // because KMB blocks browser bulk downloads (causing partial-update errors).
       const fileData = await fetchSameOriginData();
-      const fileFresh = fileData && Date.now() - Date.parse(fileData.builtAt) < 48 * 3600 * 1000;
-      const fileNewer = fileData && (!store.DATA?.builtAt || fileData.builtAt > store.DATA.builtAt);
-      if (fileFresh && !fileNewer) {
-        const ymd = hktParts(Date.parse(fileData.builtAt)).ymd;
-        const stamp = `${ymd.slice(8, 10)}/${ymd.slice(5, 7)} ${clockOf(fileData.builtAt)}`;
-        say(` ✓ 資料已是最新 · ${stamp}`);
+      if (!fileData) {
+        say(" 未能下載網站資料檔案（請檢查網絡連線），已保留現有資料。");
         return;
       }
-      let result;
-      if (fileFresh && fileNewer) {
-        result = {
-          data: fileData,
-          routeCount: fileData.routes.length,
-          stopCount: fileData.stops.length,
-          partialNote: fileData.partialNote || "",
-        };
-      } else {
-        try {
-          result = await rebuildDataFromOfficial(store.DATA, (t) => say(` ${t}`));
-        } catch (rebuildErr) {
-          if (!fileNewer) throw rebuildErr;
-          const staleNote = "網站資料檔案超過 48 小時未更新，直接下載亦失敗，暫用檔案資料";
-          const mergedNote = [fileData.partialNote, staleNote].filter(Boolean).join("；");
-          result = {
-            data: { ...fileData, partialNote: mergedNote },
-            routeCount: fileData.routes.length,
-            stopCount: fileData.stops.length,
-            partialNote: mergedNote,
-          };
-        }
+      const adopt = shouldAdoptServerData(fileData, store.DATA);
+      const fileFresh = Date.now() - Date.parse(fileData.builtAt) < 48 * 3600 * 1000;
+      const ymd = hktParts(Date.parse(fileData.builtAt)).ymd;
+      const stamp = `${ymd.slice(8, 10)}/${ymd.slice(5, 7)} ${clockOf(fileData.builtAt)}`;
+
+      if (!adopt) {
+        say(
+          fileFresh
+            ? ` ✓ 資料已是最新 · ${stamp}`
+            : ` 網站資料最後更新於 ${stamp}（請喺 GitHub Actions 執行 Update bus data）`,
+        );
+        return;
       }
-      const saved = await saveCachedBusData(result.data);
-      const sourceNote = (saved ? "已更新資料（本機快取）" : "已更新資料（本次工作階段）")
-        + (result.partialNote ? `，${result.partialNote}` : "");
-      applyNewData(result.data, sourceNote);
-      say(` ✓ 更新完成${result.partialNote ? `（${result.partialNote}）` : ""}：${result.routeCount} 個路線方向、${result.stopCount} 個車站`);
+
+      const saved = await saveCachedBusData(fileData);
+      const partialNote = fileData.partialNote || "";
+      const sourceNote = (saved ? "網站最新資料（本機快取）" : "網站最新資料（本次工作階段）")
+        + (partialNote ? `，${partialNote}` : "");
+      applyNewData(fileData, sourceNote);
+      say(` ✓ 更新完成${partialNote ? `（${partialNote}）` : ""}：${fileData.routes.length} 個路線方向、${fileData.stops.length} 個車站（${stamp}）`);
     } catch (err) {
-      const why = err && err.message ? err.message : "網絡或官方數據源問題";
+      const why = err && err.message ? err.message : "網絡問題";
       say(` 更新失敗：${why}，已保留現有資料，稍後再試。`);
     } finally {
       dataUpdating = false;
