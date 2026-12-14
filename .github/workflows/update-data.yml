@@ -1,13 +1,16 @@
 name: Update bus data
 
-# Daily 03:00 Hong Kong time (19:00 UTC) + manual Run workflow button.
+# Daily 03:17 Hong Kong time (19:17 UTC) + manual Run workflow button.
+# Minute 17, not 00 (v2.8): GitHub warns top-of-hour scheduled runs
+# are delayed or dropped under load — the 03:00 schedule produced no
+# run on its first day (Crystal, 2026-12-14), only manual runs.
 # Fetches official KMB / Citybus / NLB open data server-side and commits
 # data.json; the website's 更新資料 button reads it same-origin.
 # Public data only — no secrets needed; the built-in GITHUB_TOKEN is
 # used only to commit data.json back to this repo.
 on:
   schedule:
-    - cron: "0 19 * * *"
+    - cron: "17 19 * * *"
   workflow_dispatch:
 
 permissions:
