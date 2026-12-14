@@ -1,0 +1,430 @@
+// Shared official bus data builder (KMB / LWB / NLB / CTB).
+// Used by BOTH scripts/build-data.mjs (GitHub Actions) AND src/updater.js (browser fallback),
+// eliminating 300+ lines of duplicated logic and preventing drift.
+import { cleanName, fetchJson, flat, haversineM, mapLimit, sleep, validDataShape } from "./utils.js";
+
+export async function fetchFeed(nameTc, url, timeoutMs, retries = 4, headers) {
+  let last = "網絡錯誤";
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) await sleep(Math.min(1200 * 2 ** (attempt - 1), 12000) + Math.random() * 750);
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const opts = headers ? { signal: ctrl.signal, headers } : { signal: ctrl.signal };
+        const res = await fetch(url, opts);
+        if (!res.ok) { last = `HTTP ${res.status}`; continue; }
+        return await res.json();
+      } finally {
+        clearTimeout(t);
+      }
+    } catch (e) {
+      last = e && e.name === "AbortError" ? "逾時" : "網絡錯誤";
+    }
+  }
+  const err = new Error(`${nameTc}下載失敗（${last}）`);
+  err.statusLabel = last;
+  throw err;
+}
+
+export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, opts = {}) {
+  const headers = opts.headers;
+  const capRetries = (r) => (opts.maxRetries != null ? Math.min(r, opts.maxRetries) : r);
+  const fetchFeedOpt = (nameTc, url, timeoutMs, retries = 4) => fetchFeed(nameTc, url, timeoutMs, capRetries(retries), headers);
+  const base = JSON.parse(JSON.stringify(baseData));
+  const strings = base.strings;
+  const stringIdx = new Map(strings.map((x, i) => [x, i]));
+  const S = (x) => {
+    const v = String(x ?? "");
+    if (!stringIdx.has(v)) { stringIdx.set(v, strings.length); strings.push(v); }
+    return stringIdx.get(v);
+  };
+  const cos = base.cos;
+  const stops = base.stops;
+  const stopIdxByKey = new Map(stops.map((st, i) => [`${cos[st[0]]}|${st[1]}`, i]));
+  const newStopIdxs = [];
+  const ensureStop = (co, stopId, nameTc, nameEn, lat, lng) => {
+    const key = `${co}|${stopId}`;
+    const existing = stopIdxByKey.get(key);
+    if (existing != null) {
+      const st = stops[existing];
+      if (nameTc) st[2] = S(cleanName(nameTc));
+      if (nameEn) st[3] = S(cleanName(nameEn));
+      if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0) {
+        st[4] = Math.round(lat * 1e6) / 1e6;
+        st[5] = Math.round(lng * 1e6) / 1e6;
+      }
+      return existing;
+    }
+    const idx = stops.length;
+    stops.push([
+      cos.indexOf(co),
+      String(stopId),
+      S(cleanName(nameTc)),
+      S(cleanName(nameEn)),
+      Math.round((lat || 0) * 1e6) / 1e6,
+      Math.round((lng || 0) * 1e6) / 1e6,
+    ]);
+    stopIdxByKey.set(key, idx);
+    newStopIdxs.push(idx);
+    return idx;
+  };
+
+  const routes = base.routes;
+  const routeStops = base.routeStops;
+  const nlbFares = base.nlbFares || {};
+  const routeBySrcDir = new Map(routes.map((r, i) => [`${r[14]}|${r[3]}|${r[4]}|${r[5]}`, i]));
+  const routeByKey = new Map(routes.map((r, i) => [r[0], i]));
+  let addedRoutes = 0, updatedSeqs = 0;
+
+  const partial = [];
+  const failures = [];
+  const feedReason = (e) => (e && e.statusLabel) || "網絡錯誤";
+  const incomplete = (nameTc) => {
+    const err = new Error(`${nameTc}下載失敗（資料不完整）`);
+    err.statusLabel = "資料不完整";
+    return err;
+  };
+
+  // ---- KMB / LWB ----
+  let kmbRoutes = [];
+  onProgress("下載九巴／龍運路線資料中…");
+  try {
+    const raw = await fetchFeedOpt("九巴路線資料", "https://data.etabus.gov.hk/v1/transport/kmb/route", 60000);
+    kmbRoutes = raw?.data || [];
+    if (kmbRoutes.length < 1000) throw incomplete("九巴路線資料");
+  } catch (e) {
+    kmbRoutes = [];
+    failures.push(e.message);
+    partial.push(`九巴路線資料未能更新（${feedReason(e)}，沿用現有九巴路線）`);
+  }
+
+  let kmbRouteStops = [];
+  onProgress("下載九巴／龍運站序資料中…");
+  try {
+    const raw = await fetchFeedOpt("九巴站序資料", "https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000);
+    kmbRouteStops = raw?.data || [];
+    if (kmbRouteStops.length < 20000) throw incomplete("九巴站序資料");
+  } catch (e) {
+    kmbRouteStops = [];
+    failures.push(e.message);
+    partial.push(`九巴站序資料未能更新（${feedReason(e)}，沿用現有九巴站序，新增路線方向未加入）`);
+  }
+
+  const kmbSeq = new Map();
+  for (const rs of kmbRouteStops) {
+    const k = `${rs.route}|${rs.bound}|${rs.service_type}`;
+    let list = kmbSeq.get(k);
+    if (!list) { list = []; kmbSeq.set(k, list); }
+    list.push([parseInt(rs.seq, 10) || 0, String(rs.stop)]);
+  }
+  const kmbEntries = kmbRoutes.length
+    ? kmbRoutes.map((e) => ({
+        route: e.route, bound: e.bound, serviceType: e.service_type,
+        origTc: e.orig_tc, origEn: e.orig_en, destTc: e.dest_tc, destEn: e.dest_en,
+        fromFeed: true,
+      }))
+    : routes.filter((r) => r[14] === "kmb").map((r) => ({
+        route: r[3], bound: r[4], serviceType: r[5], fromFeed: false,
+      }));
+  const kmbSeqIds = (e) =>
+    (kmbSeq.get(`${e.route}|${e.bound}|${e.serviceType}`) || [])
+      .slice()
+      .sort((a, b) => a[0] - b[0])
+      .map(([, stopId]) => stopId);
+
+  const kmbUnknownIds = new Set();
+  if (kmbRouteStops.length) {
+    for (const e of kmbEntries) {
+      for (const stopId of kmbSeqIds(e)) {
+        if (!stopIdxByKey.has(`KMB|${stopId}`)) kmbUnknownIds.add(stopId);
+      }
+    }
+  }
+  let kmbUnknownFetched = 0, kmbUnknownFailed = 0;
+  if (kmbUnknownIds.size) {
+    onProgress(`補充九巴新車站資料中（${kmbUnknownIds.size} 個）…`);
+    await mapLimit([...kmbUnknownIds], 6, async (stopId) => {
+      try {
+        const raw = await fetchFeedOpt(
+          "九巴新車站資料",
+          `https://data.etabus.gov.hk/v1/transport/kmb/stop/${encodeURIComponent(stopId)}`,
+          15000,
+          2,
+        );
+        const d = raw?.data;
+        const lat = parseFloat(d?.lat), lng = parseFloat(d?.long);
+        if (!d || String(d.stop) !== stopId || !d.name_tc || !Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0) {
+          throw incomplete("九巴新車站資料");
+        }
+        ensureStop("KMB", stopId, d.name_tc, d.name_en, lat, lng);
+        kmbUnknownFetched++;
+      } catch {
+        kmbUnknownFailed++;
+      }
+    });
+  }
+
+  let kmbSeqUpdated = 0, kmbDeferredNew = 0;
+  for (const e of kmbEntries) {
+    const dirKey = `kmb|${e.route}|${e.bound}|${e.serviceType}`;
+    let ri = routeBySrcDir.get(dirKey);
+    const seqIds = kmbRouteStops.length ? kmbSeqIds(e) : [];
+    const seqComplete = seqIds.length >= 2 && seqIds.every((id) => stopIdxByKey.has(`KMB|${id}`));
+    if (ri == null) {
+      if (!seqComplete) { kmbDeferredNew++; continue; }
+      ri = routes.length;
+      routes.push([
+        `KMB|${e.route}|${e.bound}|${e.serviceType}`, "KMB", "KMB", e.route, e.bound,
+        parseInt(e.serviceType, 10) || 1, cleanName(e.origTc), cleanName(e.origEn),
+        cleanName(e.destTc), cleanName(e.destEn), null, null, null, "", "kmb", null, null, "",
+      ]);
+      routeStops.push([]);
+      routeBySrcDir.set(dirKey, ri);
+      addedRoutes++;
+    } else if (e.fromFeed) {
+      routes[ri][6] = cleanName(e.origTc) || routes[ri][6];
+      routes[ri][7] = cleanName(e.origEn) || routes[ri][7];
+      routes[ri][8] = cleanName(e.destTc) || routes[ri][8];
+      routes[ri][9] = cleanName(e.destEn) || routes[ri][9];
+    }
+    if (seqComplete) {
+      routeStops[ri] = seqIds.map((id) => stopIdxByKey.get(`KMB|${id}`));
+      updatedSeqs++;
+      kmbSeqUpdated++;
+    }
+  }
+  if (kmbUnknownFailed > 0) {
+    partial.push(`九巴 ${kmbUnknownFailed} 個新車站資料未能下載（相關站序沿用現有資料，新增路線方向未加入）`);
+  } else if (kmbDeferredNew > 0 && kmbRouteStops.length) {
+    partial.push(`九巴 ${kmbDeferredNew} 條新增路線方向未有完整站序，未加入`);
+  }
+
+  // ---- NLB ----
+  let nlbRoutes = [];
+  try {
+    const nlbRaw = await fetchFeedOpt("嶼巴路線資料", "https://rt.data.gov.hk/v2/transport/nlb/route.php?action=list", 30000, 2);
+    nlbRoutes = nlbRaw?.routes || [];
+    if (nlbRoutes.length < 30) throw incomplete("嶼巴路線資料");
+  } catch (e) {
+    nlbRoutes = [];
+    failures.push(e.message);
+    partial.push(`嶼巴資料未能更新（${feedReason(e)}，沿用現有嶼巴資料）`);
+  }
+
+  if (nlbRoutes.length) onProgress("下載嶼巴路線、車站資料中…");
+  let nlbFailed = 0, nlbUpdated = 0;
+  await mapLimit(nlbRoutes, 12, async (r) => {
+    let raw;
+    try {
+      raw = await fetchFeedOpt(
+        "嶼巴車站資料",
+        `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=list&routeId=${r.routeId}`,
+        30000,
+        2,
+      );
+    } catch { nlbFailed++; return; }
+    const list = raw?.stops || [];
+    if (list.length < 2) { nlbFailed++; return; }
+    const key = `NLB|${r.routeNo}|R${r.routeId}|1`;
+    let ri = routeByKey.get(key);
+    const seq = list.map((st) =>
+      ensureStop("NLB", String(st.stopId), st.stopName_c, st.stopName_e, parseFloat(st.latitude), parseFloat(st.longitude)),
+    );
+    const fares = list.map((st) => { const f = parseFloat(st.fare); return Number.isFinite(f) && f > 0 ? f : null; });
+    if (ri == null) {
+      ri = routes.length;
+      const nameParts = String(r.routeName_c || "").split(">").map((x) => cleanName(x));
+      const namePartsEn = String(r.routeName_e || "").split(">").map((x) => cleanName(x));
+      routes.push([
+        key, "NLB", "NLB", r.routeNo, "O", 1,
+        nameParts[0] || "", namePartsEn[0] || "", nameParts[1] || "", namePartsEn[1] || "",
+        fares[0], parseFloat(list[0]?.fareHoliday) || null, null, "", "nlb", null, null, "",
+      ]);
+      routeStops.push([]);
+      routeByKey.set(key, ri);
+      addedRoutes++;
+    }
+    routeStops[ri] = seq;
+    nlbFares[ri] = fares;
+    updatedSeqs++;
+    nlbUpdated++;
+  });
+  if (nlbRoutes.length && nlbFailed > 0) {
+    partial.push(`嶼巴 ${nlbFailed} 條路線未能更新（沿用現有資料）`);
+  }
+
+  // ---- Citybus (CTB): route discovery + terminus refresh + route-stop sequences ----
+  onProgress("下載城巴路線及站序資料中…");
+  let ctbFeedRoutes = [];
+  const pendingNewCtb = []; // { route, bound, origTc, origEn, destTc, destEn }
+  try {
+    const raw = await fetchFeedOpt("城巴路線資料", "https://rt.data.gov.hk/v2/transport/citybus/route/CTB", 30000, 2);
+    ctbFeedRoutes = raw?.data || [];
+    if (ctbFeedRoutes.length < 100) ctbFeedRoutes = [];
+  } catch {
+    ctbFeedRoutes = [];
+  }
+  for (const cr of ctbFeedRoutes) {
+    const routeNo = String(cr.route || "").trim();
+    if (!routeNo) continue;
+    for (const [bound, origTc, origEn, destTc, destEn] of [
+      ["O", cr.orig_tc, cr.orig_en, cr.dest_tc, cr.dest_en],
+      ["I", cr.dest_tc, cr.dest_en, cr.orig_tc, cr.orig_en],
+    ]) {
+      const dirKey = `ctb|${routeNo}|${bound}|1`;
+      const existing = routeBySrcDir.get(dirKey);
+      if (existing != null) {
+        routes[existing][6] = cleanName(origTc) || routes[existing][6];
+        routes[existing][7] = cleanName(origEn) || routes[existing][7];
+        routes[existing][8] = cleanName(destTc) || routes[existing][8];
+        routes[existing][9] = cleanName(destEn) || routes[existing][9];
+      } else {
+        pendingNewCtb.push({ route: routeNo, bound, origTc, origEn, destTc, destEn });
+      }
+    }
+  }
+
+  const ctbIdxs = routes.map((r, i) => (r[14] === "ctb" ? i : -1)).filter((i) => i >= 0);
+  const ctbNewStopIds = new Set();
+  const ctbSeqs = new Map();
+  const ctbNewRouteSeqs = [];
+
+  // Refresh existing CTB directions
+  await mapLimit(ctbIdxs, 12, async (ri) => {
+    const r = routes[ri];
+    try {
+      const raw = await fetchFeedOpt(
+        "城巴站序資料",
+        `https://rt.data.gov.hk/v2/transport/citybus/route-stop/CTB/${encodeURIComponent(r[3])}/${r[4] === "I" ? "inbound" : "outbound"}`,
+        20000,
+        1,
+      );
+      const list = (raw?.data || []).slice().sort((a, b) => a.seq - b.seq);
+      if (list.length < 2) return;
+      ctbSeqs.set(ri, list.map((x) => String(x.stop)));
+      for (const x of list) if (!stopIdxByKey.has(`CTB|${x.stop}`)) ctbNewStopIds.add(String(x.stop));
+    } catch { /* keep snapshot sequence for this direction */ }
+  });
+
+  // Discover sequences for brand-new CTB routes (only added if valid >= 2 stops)
+  if (pendingNewCtb.length) {
+    await mapLimit(pendingNewCtb, 12, async (entry) => {
+      try {
+        const raw = await fetchFeedOpt(
+          "城巴新路線站序",
+          `https://rt.data.gov.hk/v2/transport/citybus/route-stop/CTB/${encodeURIComponent(entry.route)}/${entry.bound === "I" ? "inbound" : "outbound"}`,
+          15000,
+          1,
+        );
+        const list = (raw?.data || []).slice().sort((a, b) => a.seq - b.seq);
+        if (list.length < 2) return;
+        const ids = list.map((x) => String(x.stop));
+        for (const id of ids) if (!stopIdxByKey.has(`CTB|${id}`)) ctbNewStopIds.add(id);
+        ctbNewRouteSeqs.push({ entry, ids });
+      } catch { /* ignore non-existent bound (e.g. one-way or circular) */ }
+    });
+  }
+
+  if (ctbSeqs.size < ctbIdxs.length * 0.8) {
+    partial.push("城巴站序未能完全更新（沿用現有城巴站序）");
+  }
+  if (ctbSeqs.size === 0) failures.push("城巴站序資料下載失敗");
+
+  await mapLimit([...ctbNewStopIds], 12, async (stopId) => {
+    try {
+      const raw = await fetchJson(`https://rt.data.gov.hk/v2/transport/citybus/stop/${stopId}`, 15000, headers);
+      const d = raw?.data;
+      if (d) ensureStop("CTB", stopId, d.name_tc, d.name_en, parseFloat(d.lat), parseFloat(d.long));
+    } catch { /* sequence filter below drops unknown stops */ }
+  });
+
+  let ctbUpdated = 0;
+  for (const [ri, ids] of ctbSeqs) {
+    const seq = ids.map((id) => stopIdxByKey.get(`CTB|${id}`)).filter((x) => x != null);
+    if (seq.length >= 2 && seq.length >= ids.length - 1) {
+      routeStops[ri] = seq;
+      updatedSeqs++;
+      ctbUpdated++;
+    }
+  }
+  for (const { entry, ids } of ctbNewRouteSeqs) {
+    const seq = ids.map((id) => stopIdxByKey.get(`CTB|${id}`)).filter((x) => x != null);
+    if (seq.length < 2 || seq.length < ids.length) continue;
+    const dirKey = `ctb|${entry.route}|${entry.bound}|1`;
+    if (routeBySrcDir.has(dirKey)) continue;
+    const ri = routes.length;
+    routes.push([
+      `CTB|${entry.route}|${entry.bound}|1`, "CTB", "CTB", entry.route, entry.bound, 1,
+      cleanName(entry.origTc), cleanName(entry.origEn), cleanName(entry.destTc), cleanName(entry.destEn),
+      null, null, null, "", "ctb", null, null, "",
+    ]);
+    routeStops.push(seq);
+    routeBySrcDir.set(dirKey, ri);
+    addedRoutes++;
+    updatedSeqs++;
+    ctbUpdated++;
+  }
+
+  const anyUpdated = kmbRoutes.length > 0 || kmbSeqUpdated > 0 || nlbUpdated > 0 || ctbUpdated > 0;
+  if (!anyUpdated) {
+    throw new Error(`所有官方數據源暫時未能下載（${failures.join("；") || "網絡錯誤"}）`);
+  }
+
+  // Group new stops into existing same-name groups within 80 m, or create new group
+  const groups = base.groups;
+  const groupByName = new Map();
+  groups.forEach((g, gi) => {
+    const k = flat(strings[g[0]]);
+    let list = groupByName.get(k);
+    if (!list) { list = []; groupByName.set(k, list); }
+    list.push(gi);
+  });
+  for (const si of newStopIdxs) {
+    const st = stops[si];
+    const candidates = groupByName.get(flat(strings[st[2]])) || [];
+    let joined = false;
+    for (const gi of candidates) {
+      const g = groups[gi];
+      if (haversineM(st[4], st[5], g[5], g[6]) <= 80) {
+        g[4].push(si);
+        const cosSet = new Set(g[3].split("+"));
+        cosSet.add(cos[st[0]]);
+        g[3] = [...cosSet].join("+");
+        joined = true;
+        break;
+      }
+    }
+    if (!joined) {
+      groups.push([st[2], st[3], -1, cos[st[0]], [si], st[4], st[5]]);
+      const k = flat(strings[st[2]]);
+      let list = groupByName.get(k);
+      if (!list) { list = []; groupByName.set(k, list); }
+      list.push(groups.length - 1);
+    }
+  }
+
+  const withSeq = routeStops.filter((x) => x && x.length >= 2).length;
+  const partialNote = partial.length ? `部分更新：${partial.join("；")}` : "";
+  const next = {
+    builtAt: new Date().toISOString(),
+    partialNote,
+    fareSnapshotDate: base.fareSnapshotDate,
+    cos, strings, masks: base.masks, stops, routes, routeStops,
+    nlbFares, groups, places: base.places,
+  };
+  if (!validDataShape(next) || withSeq < routes.length * 0.95) throw new Error("更新後資料驗證失敗");
+  return {
+    data: next,
+    addedRoutes,
+    updatedSeqs,
+    routeCount: routes.length,
+    stopCount: stops.length,
+    partialNote,
+    kmbSeqUpdated,
+    kmbUnknownFetched,
+    kmbUnknownFailed,
+    nlbUpdated,
+    ctbUpdated,
+  };
+}

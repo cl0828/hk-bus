@@ -1,0 +1,39 @@
+name: Update TD traffic notices
+
+# Every 4 hours (offset at :23 to avoid top-of-hour GitHub Actions load) + manual trigger.
+# Pre-fetches and parses official Transport Department (td.gov.hk) bus notices
+# into notices.json so mobile browsers make 1 tiny same-origin request instead of 100+.
+on:
+  schedule:
+    - cron: "23 */4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-bus-notices
+  cancel-in-progress: false
+
+jobs:
+  update-notices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build notices.json from TD open data
+        run: node scripts/build-notices.mjs
+      - name: Commit notices.json if changed
+        run: |
+          if git diff --quiet -- notices.json && git ls-files --error-unmatch notices.json >/dev/null 2>&1; then
+            echo "notices.json unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add notices.json
+          git commit -m "Update TD notices ($(TZ=Asia/Hong_Kong date '+%Y-%m-%d %H:%M HKT'))"
+          git push

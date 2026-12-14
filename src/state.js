@@ -1,0 +1,122 @@
+// Centralized application state, view lifecycle cleanup, and history-backed navigation.
+
+export const state = {
+  tab: "search", // search | plan | remind | about
+  view: { name: "home" }, // home | route | board | place | nearby
+  navDepth: 0,
+  refreshTimer: null,
+  offlineMode: typeof navigator !== "undefined" ? !navigator.onLine : false,
+  keyboardOpen: false,
+
+  // Search tab state
+  routeQuery: "",
+  routeLimit: 30,
+  routeStopLimit: 15,
+  nearbyOpen: false,
+  photoState: { open: false },
+
+  // Board view state
+  boardQuery: "",
+  boardCache: null,
+  boardExpanded: false,
+
+  // Planner state (preserved across tab switches)
+  planFrom: null,
+  planTo: null,
+  planFromText: "",
+  planToText: "",
+  planSort: "fastest",
+  planMode: "now",
+  planTimeVal: "",
+  planResult: null,
+  compareKeys: [],
+  compareOpen: false,
+  planError: "",
+  planPending: false,
+  planRunSeq: 0,
+
+  // Alight reminder state
+  alightRouteIdx: null,
+  alightSeqSel: null,
+  alightTracking: false,
+  alightProgressSeq: null,
+  alightQuery: "",
+  alightJustSet: false,
+};
+
+let renderCallback = null;
+const viewCleanups = new Set();
+
+export function setRenderCallback(fn) {
+  renderCallback = fn;
+}
+
+export function triggerRender() {
+  if (renderCallback) renderCallback();
+}
+
+export function registerCleanup(fn) {
+  viewCleanups.add(fn);
+  return () => viewCleanups.delete(fn);
+}
+
+export function runViewCleanups() {
+  if (state.refreshTimer) {
+    clearInterval(state.refreshTimer);
+    state.refreshTimer = null;
+  }
+  for (const fn of viewCleanups) {
+    try { fn(); } catch { /* ignore */ }
+  }
+  viewCleanups.clear();
+}
+
+export function setRefreshTimer(fn, ms) {
+  if (state.refreshTimer) clearInterval(state.refreshTimer);
+  state.refreshTimer = setInterval(fn, ms);
+}
+
+export function resetTabState() {
+  state.routeQuery = "";
+  state.routeLimit = 30;
+  state.routeStopLimit = 15;
+  state.photoState = { open: false };
+  state.boardQuery = "";
+  state.boardCache = null;
+  state.boardExpanded = false;
+  state.nearbyOpen = false;
+}
+
+export function navigate(nextView, nextTab, replace) {
+  if (nextTab) state.tab = nextTab;
+  state.view = nextView;
+  const histState = { tab: state.tab, view: state.view };
+  if (typeof history !== "undefined") {
+    if (replace) history.replaceState(histState, "");
+    else {
+      history.pushState(histState, "");
+      state.navDepth++;
+    }
+  }
+  triggerRender();
+}
+
+export function goBack() {
+  if (state.navDepth > 0 && typeof history !== "undefined") {
+    state.navDepth--;
+    history.back();
+  } else {
+    navigate({ name: "home" }, state.tab, true);
+  }
+}
+
+export function setTab(t) {
+  resetTabState();
+  navigate({ name: "home" }, t);
+}
+
+export const openRoute = (routeIdx, seq, backLabel, replace) =>
+  navigate({ name: "route", routeIdx, seq: seq || null, backLabel: backLabel || "返回" }, null, replace);
+
+export const openBoard = (groupIdx, backLabel, mapOpen) =>
+  navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });

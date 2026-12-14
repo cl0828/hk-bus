@@ -1,13 +1,8 @@
 name: Update bus data
 
 # Daily 03:17 Hong Kong time (19:17 UTC) + manual Run workflow button.
-# Minute 17, not 00 (v2.8): GitHub warns top-of-hour scheduled runs
-# are delayed or dropped under load — the 03:00 schedule produced no
-# run on its first day (Crystal, 2026-12-14), only manual runs.
-# Fetches official KMB / Citybus / NLB open data server-side and commits
-# data.json; the website's 更新資料 button reads it same-origin.
-# Public data only — no secrets needed; the built-in GITHUB_TOKEN is
-# used only to commit data.json back to this repo.
+# Fetches official KMB / LWB / Citybus (including new routes) / NLB open data
+# server-side and commits data.json; the website reads it same-origin.
 on:
   schedule:
     - cron: "17 19 * * *"
@@ -28,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Build data.json from official feeds
         run: node scripts/build-data.mjs
       - name: Commit data.json if changed

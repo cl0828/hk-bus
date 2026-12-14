@@ -1,0 +1,19 @@
+{
+  "name": "香港巴士路線及到站時間",
+  "short_name": "香港巴士",
+  "description": "涵蓋九巴、龍運、城巴及嶼巴路線、即時到站時間、行程規劃及落車提醒。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101418",
+  "theme_color": "#101418",
+  "lang": "zh-Hant-HK",
+  "icons": [
+    {
+      "src": "./icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
