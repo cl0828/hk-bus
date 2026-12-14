@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Cache-Control" content="no-cache">
-<meta name="hkbus-version" content="v3.5">
+<meta name="hkbus-version" content="v3.6">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -28,7 +28,7 @@ body{padding-top:env(safe-area-inset-top)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
-#app{max-width:760px;margin:0 auto;padding:56px 18px calc(112px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
+#app{max-width:760px;margin:0 auto;padding:56px 18px calc(144px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
 h1{font-size:22px;margin:8px 0 4px}
 h2{font-size:19px;margin:24px 0 12px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 14px;line-height:1.65}
@@ -121,7 +121,7 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .about li{margin:8px 0;font-size:14px;line-height:1.7}
 .deps{font-variant-numeric:tabular-nums;color:var(--dim);font-size:14px;line-height:1.6;margin-top:4px}
 .deps .gap{margin-left:8px}
-#backtop{position:fixed;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1260;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
+#backtop{position:fixed;right:16px;bottom:calc(92px + env(safe-area-inset-bottom));z-index:1260;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:10px 16px;font-weight:700;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.5);display:none}
 .farechipwrap{position:relative;z-index:1100;display:inline-flex;flex:none;vertical-align:middle}
 .farechip{border:1px solid var(--accent);border-radius:999px;padding:8px 14px;min-height:44px;font-size:14px;font-weight:800;color:var(--accent);white-space:nowrap}
 .faremenu{position:absolute;top:calc(100% + 4px);left:0;z-index:1200;flex-direction:column;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:4px;box-shadow:0 8px 24px rgba(0,0,0,.5)}
@@ -151,7 +151,7 @@ footer button{color:var(--accent);font-weight:800;text-decoration:underline;text
 .modal .remove{background:#b3261e;color:#fff}
 .modal .wide{width:100%;margin-top:16px;background:var(--accent);color:var(--on-accent)}
 /* v2.9: update toast above tab bar */
-#updatetoast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1400;max-width:448px;margin:0 auto;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px 16px;font-size:14px;font-weight:700;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.5);display:none}
+#updatetoast{position:fixed;left:16px;right:16px;bottom:calc(144px + env(safe-area-inset-bottom));z-index:1400;max-width:448px;margin:0 auto;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px 16px;font-size:14px;font-weight:700;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.5);display:none}
 .comparebar{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));z-index:1250;padding:0 16px}
 .comparebar .inner{max-width:760px;margin:0 auto;display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:8px 14px;box-shadow:0 4px 20px rgba(0,0,0,.45)}
 .comparebar .go{flex:1;background:var(--accent);color:var(--on-accent);font-weight:800;border-radius:10px;padding:12px;min-height:48px}
@@ -161,6 +161,9 @@ table.compare th,table.compare td{padding:8px;text-align:left;vertical-align:top
 table.compare td.win{background:#14532d;color:#fff;font-weight:800;border-radius:6px}
 .cmpcheck{display:flex;align-items:center;gap:8px;font-weight:800;min-height:44px;cursor:pointer}
 .cmpcheck input{width:20px;height:20px;flex:none}
+@keyframes alight-flash{0%,100%{background-color:#b3261e}50%{background-color:var(--bg)}}
+.alight-flash{animation:alight-flash 1s step-start infinite}
+@media (prefers-reduced-motion:reduce){.alight-flash{animation:none;background-color:#7a1a14}}
 </style>
 </head>
 <body>
@@ -171,6 +174,7 @@ table.compare td.win{background:#14532d;color:#fff;font-weight:800;border-radius
 <nav id="tabbar" aria-label="主選單">
 <button data-tab="search" class="on">搜尋</button>
 <button data-tab="plan">行程規劃</button>
+<button data-tab="remind">落車提醒</button>
 <button data-tab="about">說明</button>
 </nav>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -195,7 +199,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v3.5";
+const APP_VERSION = "v3.6";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -620,16 +624,16 @@ function hktMidnight(ymd) {
 const clockOf = (iso) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Hong_Kong", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(iso));
 const fmtMin = (m) => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, "0")}:${String(((m % 60) + 60) % 60).padStart(2, "0")}`;
 function countdownText(iso, nowMs) {
-  const diffMin = Math.round((new Date(iso).getTime() - nowMs) / 60000);
-  return diffMin <= 0 ? "即將到站" : `${diffMin} 分鐘`;
+  const diffSec = (new Date(iso).getTime() - nowMs) / 1000;
+  return diffSec <= 90 ? "即將到站" : `${Math.max(1, Math.round(diffSec / 60))} 分鐘`;
 }
-const isArrivingEta = (iso, nowMs) => { const d = new Date(iso).getTime() - nowMs; return d <= 90000 && d >= -60000; };
+const isArrivingEta = (iso, nowMs) => { const d = new Date(iso).getTime() - nowMs; return d <= 90000 && d >= -30000; };
 // v2.9 future cap 150 min: next-service-period ETAs hours ahead are not live buses.
 const freshEtas = (etas, nowMs) => {
   const seen = new Set();
-  return etas.filter((e) => {
+  return [...etas].sort((a, b) => a.eta.localeCompare(b.eta)).filter((e) => {
     const t = new Date(e.eta).getTime();
-    if (!(t >= nowMs - 60000 && t <= nowMs + 150 * 60000)) return false;
+    if (!(t >= nowMs - 30000 && t <= nowMs + 150 * 60000)) return false;
     const k = e.eta.slice(0, 16);
     if (seen.has(k)) return false;
     seen.add(k);
@@ -865,8 +869,6 @@ function favGroupIdxSet() {
   const set = new Set();
   for (const f of loadFavourites()) {
     if (f.kind === "stop") { const g = resolveFavStop(f); if (g) set.add(g.idx); }
-    else if (f.groupIdx != null && GROUPS[f.groupIdx] && GROUPS[f.groupIdx].nameTc === f.stopNameTc) set.add(f.groupIdx);
-    else { const g = GROUPS.find((x) => x.nameTc === f.stopNameTc); if (g) set.add(g.idx); }
   }
   return set;
 }
@@ -1234,6 +1236,7 @@ async function fetchWeather() {
   const temp = (raw.temperature?.data || []).find((d) => d.place === "香港天文台") || (raw.temperature?.data || [])[0];
   const data = {
     tempC: temp ? temp.value : null, raining, warningTc, signalTc,
+    districts: rainData.map((d) => ({ place: d.place, rainMm: d.max ?? 0 })).filter((d) => d.place),
     rainSummaryTc: raining
       ? `過去一小時錄得雨量（最高 ${maxRain} 毫米）${wet.length ? `：${wet.slice(0, 4).join("、")}等地區` : ""}`
       : maxRain > 0
@@ -2278,6 +2281,7 @@ function render() {
     if (view.name === "nearby") return renderNearby(view.groupIdx);
     if (tab === "search") return renderSearch();
     if (tab === "plan") return renderPlan();
+    if (tab === "remind") return renderAlight();
     return renderAbout();
   } catch (err) {
     console.error(err);
@@ -2289,7 +2293,7 @@ const openRoute = (routeIdx, seq, backLabel, replace) => navigate({ name: "route
 const openBoard = (groupIdx, backLabel, mapOpen) => navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
 function footerHtml() {
   const built = DATA.builtAt ? new Date(DATA.builtAt).toLocaleString("zh-HK", { timeZone: "Asia/Hong_Kong", hour12: false }) : "";
-  return `<footer>資料最後更新：${esc(built)}（${esc(dataSourceNote)}）<br>${esc(APP_VERSION_LABEL)} · <button type="button" id="dataupdatebtn" aria-label="更新巴士資料">更新資料</button><span id="dataupdatestatus" role="status"></span></footer>`;
+  return `<footer>資料最後更新：${esc(built)}（香港時間 · ${esc(dataSourceNote)}）<br>${esc(APP_VERSION_LABEL)} · <button type="button" id="dataupdatebtn" aria-label="更新巴士資料">更新資料</button><span id="dataupdatestatus" role="status"></span></footer>`;
 }
 
 // ---- 更新資料 (v2.4): rebuild the index in the browser ----
@@ -2776,9 +2780,11 @@ function searchGroups(q) {
     scored.sort((a, b) => Number(favSet.has(b[1].idx)) - Number(favSet.has(a[1].idx)) || a[1].nameTc.localeCompare(b[1].nameTc, "zh-Hant"));
     return { groups: scored.map((x) => x[1]), total: scored.length, fuzzy: scored.length > 0 };
   }
+  const own = scored.filter((x) => x[0] <= 2);
+  const use = own.length ? own : scored;
   const favSet = favGroupIdxSet();
-  scored.sort((a, b) => Number(favSet.has(b[1].idx)) - Number(favSet.has(a[1].idx)) || a[0] - b[0] || a[1].nameTc.localeCompare(b[1].nameTc, "zh-Hant"));
-  return { groups: scored.map((x) => x[1]), total: scored.length, fuzzy: false };
+  use.sort((a, b) => Number(favSet.has(b[1].idx)) - Number(favSet.has(a[1].idx)) || a[0] - b[0] || a[1].nameTc.localeCompare(b[1].nameTc, "zh-Hant"));
+  return { groups: use.map((x) => x[1]), total: use.length, fuzzy: false };
 }
 function placeMatchScore(fq, p) {
   let best = -1;
@@ -2853,12 +2859,12 @@ function groupCode(g) {
 }
 function groupCardHtml(g, extra) {
   const code = groupCode(g);
-  return `<div class="card"><div class="favrow"><button class="tapblock" data-group="${g.idx}" aria-label="車站 ${esc(g.nameTc)}，查看即時班次">
-    <span class="kindbadge">車站</span><span class="stopname">${esc(g.nameTc)}</span>${code ? ` <span class="dim small">(${esc(code)})</span>` : ""}${coChips(g.cos)}${isFavGroup(g) ? favBadgeHtml() : ""}
+  return `<div class="card"><div class="favrow">${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}<button class="tapblock" data-group="${g.idx}" aria-label="車站 ${esc(g.nameTc)}，查看即時班次">
+    <span class="kindbadge">車站</span>${isFavGroup(g) ? favBadgeHtml() : ""}<span class="stopname">${esc(g.nameTc)}</span>${code ? ` <span class="dim small">(${esc(code)})</span>` : ""}${coChips(g.cos)}
     <span class="enname" style="display:block">${esc(g.nameEn)}</span>
     ${extra || ""}
     <span class="dim small" style="display:block;margin-top:2px">${esc(groupRoutesText(g))}</span>
-  </button>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}</div></div>`;
+  </button></div></div>`;
 }
 function bindGroupCards(root, backLabel) {
   root.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => openBoard(+b.dataset.group, backLabel || "返回搜尋", true)));
@@ -2869,7 +2875,7 @@ function routeCardHtml(r) {
   const svcSet = todays.length ? todays : r.services;
   const svc = svcSet.length ? `首班 ${fmtMin(Math.min(...svcSet.map((x) => x.first)))} · 尾班 ${fmtMin(Math.max(...svcSet.map((x) => x.specialLast ?? x.last)))}` : "";
   return `<div class="card"><button class="tapblock" data-route="${r.idx}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}">
-    <span class="kindbadge">路線</span><span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${isFavRoute(r) ? favBadgeHtml() : ""}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
+    <span class="kindbadge">路線</span>${isFavRoute(r) ? favBadgeHtml() : ""}<span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
     <span class="enname" style="display:block">${esc(r.origEn)} → ${esc(r.destEn)}</span>
     ${r.specialNoteTc ? `<span class="small bold" style="display:block;color:#ffd34d">${esc(r.specialNoteTc)}</span>` : ""}
@@ -2886,10 +2892,11 @@ let routeQuery = "", routeLimit = 30, routeStopLimit = 15;
 function searchRoutes(q) {
   const qUp = q.toUpperCase().replace(/\s+/g, "");
   const fq = flat(q);
+  const nameOk = /[\u4e00-\u9fff]/.test(q) ? q.length >= 2 : qUp.replace(/[^A-Z]/g, "").length >= 3;
   const hits = ROUTES.filter((r) =>
-    r.route.toUpperCase() === qUp || r.route.toUpperCase().startsWith(qUp)
-    || flat(r.origTc).includes(fq) || flat(r.destTc).includes(fq)
-    || flat(r.origEn).includes(fq) || flat(r.destEn).includes(fq));
+    r.route.toUpperCase() === qUp || (/^[A-Z0-9]+$/.test(qUp) && r.route.toUpperCase().startsWith(qUp))
+    || (nameOk && (flat(r.origTc).includes(fq) || flat(r.destTc).includes(fq)
+    || flat(r.origEn).includes(fq) || flat(r.destEn).includes(fq))));
   hits.sort((a, b) => (Number(isFavRoute(b)) - Number(isFavRoute(a))) || (Number(b.route.toUpperCase() === qUp) - Number(a.route.toUpperCase() === qUp))
     || a.route.localeCompare(b.route, "en", { numeric: true }) || a.co.localeCompare(b.co)
     || a.bound.localeCompare(b.bound) || a.serviceType - b.serviceType);
@@ -3003,7 +3010,7 @@ function favouritesHtml() {
     const main = f.kind === "stop"
       ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span><span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
       : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
-    return `<div class="card favcard"><div class="favrow"><button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${i}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button>${favStarHtml(starFav)}</div></div>`;
+    return `<div class="card favcard"><div class="favrow">${favStarHtml(starFav)}<button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${i}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button></div></div>`;
   }).join("");
 }
 async function loadFavouriteLive() {
@@ -3253,6 +3260,13 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
     if (b.dataset.stopgroup !== "") openBoard(+b.dataset.stopgroup, "返回路線", true);
   }));
   bindFavStars(list, () => drawStopList(r, etaResult, highlightSeq, notices));
+  list.querySelectorAll("[data-alight]").forEach((b) => b.addEventListener("click", () => {
+    const [ri, sq] = b.dataset.alight.split("|").map(Number);
+    const rr = ROUTES[ri]; const st = STOPS[rr.stopIdxs[sq - 1]];
+    saveAlightSetting({ routeIdx: ri, route: rr.route, co: rr.co, destTc: rr.destTc, alightSeq: sq, alightNameTc: st.nameTc, savedAt: Date.now() });
+    alightRouteIdx = ri; alightSeqSel = sq;
+    setTab("remind");
+  }));
 }
 function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs) {
     const seq = r.stopIdxs.indexOf(si, di) + 1, s = STOPS[si];
@@ -3278,7 +3292,7 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
     // Fixed reading order (Crystal, 2026-12-13): 1. Chinese name,
     // 2. English name, 3. fare — fare always on its own line below.
     return `<li class="card" id="route-stop-${seq}" ${highlightSeq === seq ? 'style="outline:2px solid var(--accent)"' : ""}>
-      <div class="stopflex"><span class="seq">${di + 1}</span><div class="stopmain">
+      <div class="stopflex">${alightOnly ? "" : favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
         <button class="tapblock" data-stopgroup="${g ? g.idx : ""}" aria-label="查看車站 ${esc(s.nameTc)} 的即時班次">
           <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
           <span class="enname pad-count" style="display:block">${esc(s.nameEn)}</span>
@@ -3288,8 +3302,8 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
         ${lastEtaHtml(etas, r, seq, seq === 1 ? "開出" : "到站")}
         ${mark ? `<div class="accent bold small" style="margin-top:3px">🚌 ${seq === 1 ? `下一班車在此站開出 · 預計 ${clockOf(mark.eta)}` : (isArrivingEta(mark.eta, nowMs) ? "巴士即將到站" : `巴士正前往此站 · 預計 ${clockOf(mark.eta)} 到站`)}</div>` : ""}
       </div></div>
-      ${first ? `<div style="padding-left:38px">${clocksHtml(etas, r, seq)}</div>` : ""}
-      ${alightOnly ? "" : `<div style="display:flex;align-items:center;justify-content:flex-end">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}</div>`}
+      ${first ? `<div style="padding-left:82px">${clocksHtml(etas, r, seq)}</div>` : ""}
+      <div style="display:flex;align-items:center;justify-content:flex-end"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">🔔 喺呢站落車提醒</button></div>
       ${countdown}
     </li>`;
 }
@@ -3728,7 +3742,7 @@ async function renderBoard(groupIdx, backLabel, mapOpen) {
   boardQuery = ""; boardExpanded = false; boardCache = null;
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
-    <div style="display:flex;align-items:flex-start;gap:8px;margin-top:6px"><h2 style="flex:1;min-width:0;margin:0">${esc(g.nameTc)}${groupCode(g) ? ` <span class="dim" style="font-size:14px">(${esc(groupCode(g))})</span>` : ""}${coChips(g.cos)}</h2>${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}</div>
+    <div style="display:flex;align-items:flex-start;gap:4px;margin-top:6px">${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}<h2 style="flex:1;min-width:0;margin:8px 0 0">${esc(g.nameTc)}${groupCode(g) ? ` <span class="dim" style="font-size:14px">(${esc(groupCode(g))})</span>` : ""}${coChips(g.cos)}</h2></div>
     <p class="dim small" style="margin-top:2px">${esc(g.nameEn)}</p>
     <div style="display:flex;gap:8px;margin:8px 0"><button type="button" class="btn2" id="planfrom" style="flex:1" aria-label="由${esc(g.nameTc)}出發，喺行程規劃填做起點站">由呢度出發</button><button type="button" class="btn2" id="planto" style="flex:1" aria-label="去${esc(g.nameTc)}，喺行程規劃填做目的地站">去呢度</button></div>
     ${fareChipRowHtml()}
@@ -3839,7 +3853,7 @@ function boardRowHtml(row, viaTc, g) {
   else if (first) countdown = `<div class="countdown">${countdownText(first.eta, nowMs)}</div>`;
   else countdown = `<div class="countdown none">${longLabel && longLabel.length > 8 ? "暫無班次" : esc(longLabel || "暫無班次")}</div>`;
   const relevantNotices = notices.filter((n) => n.status === "active" && (n.kind === "diversion" || n.stopSeqs.includes(row.seq)));
-  return `<div class="card">
+  return `<div class="card"><div class="favrow">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : ""}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: g ? g.nameTc : "", seq: row.seq })}<div style="flex:1;min-width:0">
     <button class="tapblock" data-route="${r.idx}" data-seq="${row.seq}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}，查看沿途車站">
       <span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}${susp ? `<span class="badge suspended">此站暫停使用</span>` : reloc ? `<span class="badge relocated">車站已遷移</span>` : diversion ? `<span class="badge diversion">沿途改道</span>` : ""}
       <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block;text-decoration:none;margin-top:2px">往 ${esc(r.destTc)}</span>
@@ -3853,7 +3867,7 @@ function boardRowHtml(row, viaTc, g) {
     </button>
     ${relevantNotices.map((n) => noticeHtml(n, false)).join("")}
     ${first ? clocksHtml(fresh, r, row.seq) : ""}
-    <div style="display:flex;align-items:center;justify-content:flex-end">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : ""}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: g ? g.nameTc : "", seq: row.seq })}</div>
+    </div></div>
     ${countdown}
   </div>`;
 }
@@ -3885,7 +3899,14 @@ function drawBoard(g, rows) {
     return via ? { via } : null;
   };
   const isSuspended = (row) => suspendedSeqs(noticesForRoute(row.r)).has(row.seq);
-  const matched = rows.map((row) => ({ row, m: match(row) })).filter((x) => x.m);
+  const dedupRows = (() => { const by = new Map();
+    for (const row of rows) { const k = `${row.r.co}|${row.r.route}|${flat(row.r.destTc)}`;
+      const prev = by.get(k);
+      if (!prev) { by.set(k, row); continue; }
+      const sc = (x) => (x.terminus ? 2 : x.eta.etas.length ? 0 : 1);
+      if (sc(row) < sc(prev)) by.set(k, row); }
+    return [...by.values()]; })();
+  const matched = dedupRows.map((row) => ({ row, m: match(row) })).filter((x) => x.m);
   const live = matched.filter((x) => !x.row.terminus && x.row.eta.etas.length && !isSuspended(x.row))
     .sort((a, b) => a.row.eta.etas[0].eta.localeCompare(b.row.eta.etas[0].eta));
   const terminus = matched.filter((x) => x.row.terminus)
@@ -4472,6 +4493,11 @@ async function computePlan() {
     || (planFrom.type === "group" && planTo.type === "group" && planFrom.idx === planTo.idx)
     || haversineM(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng) <= 60;
   if (same) return { options: [], raining: false, messageTc: "起點和目的地相同（或非常接近），毋須搭車，步行即可到達。", noServiceCount: 0 };
+  if (flat(fromPoint.nameTc) && flat(fromPoint.nameTc) === flat(toPoint.nameTc) &&
+      haversineM(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng) <= 800) {
+    return { options: [], raining: false, noServiceCount: 0,
+      messageTc: `起點同目的地都係「${fromPoint.nameTc}」（同名車站，相距約 ${Math.round(haversineM(fromPoint.lat, fromPoint.lng, toPoint.lat, toPoint.lng))} 米），毋須搭車兜圈，步行過去即可；如果想去另一個同名車站，請喺建議入面揀啱方向嗰個。` };
+  }
   const [weather, traffic, notices] = await Promise.all([
     fetchWeather().catch(() => null),
     nearTerm ? fetchTrafficNews().catch(() => []) : Promise.resolve([]),
@@ -4695,7 +4721,12 @@ function rankPlanOptions(options, sort, raining) {
     if (at == null) { seen.set(sig, deduped.length); deduped.push(o); }
     else if ((o.totalFare ?? Infinity) < (deduped[at].totalFare ?? Infinity)) deduped[at] = o;
   }
-  const ranked = [...deduped].sort((a, b) =>
+  const walkMOf = (o) => o.legs.reduce((s, l) => s + (l.kind === "walk" ? (l.distM || 0) : 0), 0);
+  const pareto = deduped.filter((o, i) => !deduped.some((x, j) => j !== i &&
+    x.totalMin <= o.totalMin && (x.totalFare ?? Infinity) <= (o.totalFare ?? Infinity) &&
+    x.transfers <= o.transfers && walkMOf(x) <= walkMOf(o) &&
+    (x.totalMin < o.totalMin || (x.totalFare ?? Infinity) < (o.totalFare ?? Infinity) || x.transfers < o.transfers || walkMOf(x) < walkMOf(o))));
+  const ranked = [...(pareto.length >= 3 ? pareto : deduped)].sort((a, b) =>
     Number(hasSusp(a)) - Number(hasSusp(b)) || Number(a.late) - Number(b.late) || sortFns[sort](a, b));
   const shown = [], pairCount = new Map();
   const hasFewer = ranked.some((o) => o.transfers < 2);
@@ -4772,7 +4803,7 @@ function renderPickerSuggestions(id, setEp, setText) {
   list.innerHTML = (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${esc(place.nameEn)} · 比較附近 600 米內車站</span></button>` : "")
     + candidates.map((pl) => `<button data-place="${esc(pl.id)}" aria-label="選擇地點 ${esc(pl.nameTc)}（所有車站）"><span class="bold accent">📍 ${esc(pl.nameTc)}（所有車站）</span></button>`).join("")
     + (found.fuzzy && groups.length ? `<p class="dim small">相近名稱嘅車站：</p>` : "")
-    + groups.map((g) => `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}"><span class="bold">${esc(g.nameTc)}</span>${coChips(g.cos)}${isFavGroup(g) ? favBadgeHtml() : ""}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">${esc(groupRoutesText(g))}</span></button>`).join("");
+    + groups.map((g) => `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}">${isFavGroup(g) ? favBadgeHtml() : ""}<span class="bold">${esc(g.nameTc)}</span>${coChips(g.cos)}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">${esc(groupRoutesText(g))}</span></button>`).join("");
   list.querySelectorAll("[data-group]").forEach((b) => b.addEventListener("click", () => {
     const ep = { type: "group", idx: +b.dataset.group };
     setEp(ep);
@@ -4835,6 +4866,7 @@ function renderPlan() {
       ${[["fastest", "最快"], ["cheapest", "最平"], ["transfers", "最少轉乘"]].map(([s, label]) =>
         `<button data-sort="${s}" class="${planSort === s ? "on" : ""}" aria-pressed="${planSort === s}">${label}</button>`).join("")}
     </div>
+    <div id="planweather">${planWeatherHtml()}</div>
     ${(!planFrom || !planTo) && !planPending ? `<p class="dim small" role="status">${planFrom ? "揀埋目的地就會自動搜尋最佳巴士。" : planTo ? "揀埋起點就會自動搜尋最佳巴士。" : "揀好起點同目的地就會自動搜尋最佳巴士。"}</p>` : ""}
     ${planPending ? `<p class="dim small" style="text-align:center" role="status" id="planpending">正在比較直達、轉車一次同轉車兩次路線同即時班次…</p>` : ""}
     ${planError ? `<p class="err" role="alert">${esc(planError)}</p>` : ""}
@@ -4845,6 +4877,7 @@ function renderPlan() {
   document.getElementById("swap").addEventListener("click", () => {
     [planFrom, planTo] = [planTo, planFrom];
     [planFromText, planToText] = [planToText, planFromText];
+    if (!(planFrom && planTo)) { planResult = null; compareKeys = []; compareOpen = false; }
     renderPlan();
     if (planFrom && planTo) runPlan();
   });
@@ -5079,6 +5112,13 @@ function planCompareRisks(opt, label, fare) {
   if (!opt.walkOnly && opt.basis === "scheduled") risks.push(`${label} 班次係時間表預估，唔係即時班次，實際可能有出入。`);
   return risks;
 }
+function planRainWalkRisk(o) {
+  const walkM = o.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
+  const raining = planResult?.raining;
+  if (o.walkOnly) return raining ? `全程步行 ${walkM} 米，會淋雨` : `全程步行 ${walkM} 米`;
+  if (!walkM) return raining ? "唔使步行轉乘，落雨穩陣" : "唔使步行轉乘";
+  return raining ? `步行 ${walkM} 米，會淋雨` : `步行 ${walkM} 米`;
+}
 function planCompareHtml(shown) {
   const [ia, ib] = compareKeys.map((k) => shown.findIndex((o) => planOptionKey(o) === k));
   const a = shown[ia], b = shown[ib];
@@ -5097,6 +5137,7 @@ function planCompareHtml(shown) {
     ["轉乘", a.walkOnly ? "不用搭車" : a.transfers === 0 ? "直達" : `${a.transfers} 次`, b.walkOnly ? "不用搭車" : b.transfers === 0 ? "直達" : `${b.transfers} 次`, a.transfers === b.transfers ? null : a.transfers < b.transfers ? 0 : 1],
     ["步行距離", `約 ${walkOf(a)} 米`, `約 ${walkOf(b)} 米`, walkOf(a) === walkOf(b) ? null : walkOf(a) < walkOf(b) ? 0 : 1],
     ["等車", `約 ${a.waitMin} 分鐘`, `約 ${b.waitMin} 分鐘`, a.waitMin === b.waitMin ? null : a.waitMin < b.waitMin ? 0 : 1],
+    ["落雨／步行風險", planRainWalkRisk(a), planRainWalkRisk(b), walkOf(a) === walkOf(b) ? null : walkOf(a) < walkOf(b) ? 0 : 1],
   ];
   const risks = [...planCompareRisks(a, labelA, fareA), ...planCompareRisks(b, labelB, fareB)];
   const severe = (o) => transferBuffers(o).some((x) => x != null && x < 3) && o.legs.some((l) => l.kind === "bus" && l.isLast);
@@ -5144,6 +5185,9 @@ function planCompareHtml(shown) {
     <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px" role="status" aria-label="比較總結">
       <p class="bold" style="margin:0">總結</p>
       <p class="small" style="margin:4px 0;line-height:1.65">${esc(verdict)}</p>
+      <p class="small" style="margin:4px 0;line-height:1.65">${esc(planResult.raining
+        ? `而家落雨：${labelA} 步行約 ${walkOf(a)} 米，${labelB} 步行約 ${walkOf(b)} 米 — 步行較少嗰個落雨較穩陣${walkOf(a) !== walkOf(b) ? `，即係${walkOf(a) < walkOf(b) ? labelA : labelB}` : ""}。`
+        : `步行風險：${labelA} 約 ${walkOf(a)} 米，${labelB} 約 ${walkOf(b)} 米；如果落雨，步行較少嗰個較穩陣。`)}</p>
       ${risks.length ? `<p class="small bold" style="color:#ffd34d;margin:8px 0 2px">留意</p><ul class="small" style="margin:2px 0;padding-left:20px;line-height:1.65">${risks.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
       ${stale ? `<p class="small bold" style="color:#ffd34d" role="alert">⚠️ 呢啲方案係 ${clockOf(new Date(planResult.evaluatedAt).toISOString())} 搜尋嘅，即時班次可能已過時；出發前撳上面「↻ 重新搜尋」。</p>` : ""}
     </div></div>`;
@@ -5262,49 +5306,171 @@ function bindPlanCards() {
   }));
 }
 
+// ---- 落車提醒 (v3.6): foreground, visual only, no sound, big stop,
+// current/next big, setting restored on reopen, tap resume GPS ----
+const ALIGHT_KEY = "hkbus-alight-v1";
+let alightRouteIdx = null, alightSeqSel = null, alightTracking = false, alightProgressSeq = null, alightQuery = "";
+function loadAlightSetting() {
+  try { const v = JSON.parse(localStorage.getItem(ALIGHT_KEY) || "null"); return v && typeof v.routeIdx === "number" ? v : null; } catch { return null; }
+}
+function saveAlightSetting(v) {
+  try { if (v) localStorage.setItem(ALIGHT_KEY, JSON.stringify(v)); else localStorage.removeItem(ALIGHT_KEY); } catch {}
+}
+function renderAlight() {
+  const setting = loadAlightSetting();
+  if (alightRouteIdx == null && setting) { alightRouteIdx = setting.routeIdx; alightSeqSel = setting.alightSeq; }
+  const r = alightRouteIdx != null ? ROUTES[alightRouteIdx] : null;
+  if (alightTracking && r && alightSeqSel) return renderAlightTracking(r);
+  const hits = alightQuery.trim() ? searchRoutes(alightQuery).slice(0, 20) : [];
+  $app.innerHTML = `
+    <h2>落車提醒</h2>
+    <p class="dim small" style="line-height:1.65">上車後揀路線同落車站，畫面會大字顯示而家／下一站，接近落車站時畫面閃爍警告（只畫面，冇聲）。請保持 app 開住、畫面亮住；閂咗再開，設定會還原，撳「繼續提醒」再開 GPS。位置只喺你部手機用。</p>
+    ${setting ? `<div class="card" style="border:2px solid var(--accent)"><p class="bold" style="margin:0">已還原上次設定</p>
+      <p>${esc(setting.route)} 往${esc(setting.destTc)} · 喺「${esc(setting.alightNameTc)}」落車</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <button class="btn" id="alightresume" aria-label="繼續提醒（重新開啟 GPS）" style="justify-content:center">▶ 繼續提醒</button>
+        <button class="btn2" id="alightclear" aria-label="清除落車提醒設定">清除設定</button>
+      </div></div>` : ""}
+    <div style="margin:14px 0"><label class="dim small bold" for="alight-q">1. 揀路線（打路線編號）</label>
+      <div class="searchrow">${searchFieldHtml("alight-q", "例如 43X、85K、720", alightQuery, "搜尋落車提醒路線")}</div>
+      <div id="alightroutes">${hits.map((x) => `<button class="card tapblock" data-alightroute="${x.idx}" aria-label="選擇路線 ${esc(x.route)} 往 ${esc(x.destTc)}" style="${alightRouteIdx === x.idx ? "border:2px solid var(--accent)" : ""}"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${coChips(x.cos)}</button>`).join("")}</div>
+    </div>
+    ${r ? `<p class="dim small bold">2. 揀落車站（${esc(r.route)} 往${esc(r.destTc)}）</p>
+      <div>${r.stopIdxs.map((si, i) => { const st = STOPS[si]; const seq = i + 1;
+        return `<button class="card tapblock" data-alightstop="${seq}" aria-pressed="${alightSeqSel === seq}" aria-label="選擇落車站 ${esc(st.nameTc)}" style="padding:10px 14px;${alightSeqSel === seq ? "background:var(--accent);color:var(--on-accent);font-weight:800" : ""}">${seq}. ${esc(st.nameTc)} <span class="dim small">${esc(st.nameEn)}</span></button>`; }).join("")}</div>` : ""}
+    <button class="btn" id="alightstart" ${r && alightSeqSel ? "" : "disabled"} aria-label="開始落車提醒" style="width:100%;justify-content:center;padding:18px;font-size:20px;margin-top:14px;${r && alightSeqSel ? "" : "opacity:.4"}">🔔 開始提醒${r && alightSeqSel ? `（${esc(STOPS[r.stopIdxs[alightSeqSel - 1]].nameTc)} 落車）` : ""}</button>
+    ${footerHtml()}`;
+  const input = document.getElementById("alight-q");
+  if (input) bindLiveSearch(input, (v) => { alightQuery = v; const zone = document.getElementById("alightroutes");
+    if (zone) { zone.innerHTML = (v.trim() ? searchRoutes(v).slice(0, 20) : []).map((x) => `<button class="card tapblock" data-alightroute="${x.idx}" aria-label="選擇路線 ${esc(x.route)} 往 ${esc(x.destTc)}"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${coChips(x.cos)}</button>`).join("");
+      bindAlightRouteButtons(); } });
+  bindAlightRouteButtons();
+  $app.querySelectorAll("[data-alightstop]").forEach((b) => b.addEventListener("click", () => { alightSeqSel = +b.dataset.alightstop; renderAlight(); }));
+  document.getElementById("alightresume")?.addEventListener("click", () => {
+    alightRouteIdx = setting.routeIdx; alightSeqSel = setting.alightSeq; alightTracking = true; alightProgressSeq = null;
+    startLocWatch(); renderAlight();
+  });
+  document.getElementById("alightclear")?.addEventListener("click", () => {
+    saveAlightSetting(null); alightRouteIdx = null; alightSeqSel = null; alightTracking = false; renderAlight();
+  });
+  document.getElementById("alightstart")?.addEventListener("click", () => {
+    if (!r || !alightSeqSel) return;
+    saveAlightSetting({ routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, alightSeq: alightSeqSel, alightNameTc: STOPS[r.stopIdxs[alightSeqSel - 1]].nameTc, savedAt: Date.now() });
+    alightTracking = true; alightProgressSeq = null; startLocWatch();
+    try { navigator.wakeLock?.request("screen").catch(() => {}); } catch {}
+    renderAlight();
+  });
+}
+function bindAlightRouteButtons() {
+  $app.querySelectorAll("[data-alightroute]").forEach((b) => b.addEventListener("click", () => {
+    alightRouteIdx = +b.dataset.alightroute; alightSeqSel = null; renderAlight();
+  }));
+}
+function renderAlightTracking(r) {
+  const stops = r.stopIdxs.map((si, i) => ({ seq: i + 1, ...STOPS[si] }));
+  const alight = stops[alightSeqSel - 1];
+  if (userLoc) {
+    let best = null;
+    for (const st of stops) { const d = haversineM(userLoc.lat, userLoc.lng, st.lat, st.lng); if (!best || d < best.d) best = { seq: st.seq, d }; }
+    if (best) alightProgressSeq = Math.min(alightSeqSel, Math.max(alightProgressSeq ?? best.seq, best.seq));
+  }
+  const curSeq = alightProgressSeq ?? 1;
+  const current = stops[curSeq - 1] || alight;
+  const next = stops[curSeq] && stops[curSeq].seq <= alightSeqSel ? stops[curSeq] : alight;
+  const remaining = Math.max(0, alightSeqSel - curSeq);
+  const dist = userLoc ? Math.round(haversineM(userLoc.lat, userLoc.lng, alight.lat, alight.lng)) : null;
+  const arrived = remaining === 0 && (dist == null || dist <= 120);
+  const warn = !arrived && (remaining <= 2 || (dist != null && dist <= 400));
+  const urgent = !arrived && (remaining <= 1 || (dist != null && dist <= 200));
+  $app.innerHTML = `<div class="${urgent || arrived ? "alight-flash" : ""}" style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:40px 20px calc(24px + env(safe-area-inset-bottom));background:${urgent || arrived ? "" : "var(--bg)"}" role="alert" aria-live="polite">
+    <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
+    <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
+    ${locStatus === "denied" ? `<p class="card bold">未有開啟定位，追蹤唔到位置。請允許定位後再撳開始。</p>` : ""}
+    ${locStatus === "locating" ? `<p class="dim" style="text-align:center" role="status">正在取得 GPS 位置…</p>` : ""}
+    ${userLoc?.accuracy > 100 ? `<p class="card bold small">GPS 精確度約 ${Math.round(userLoc.accuracy)} 米，較差 — 下一站只係估算，請同時睇車上顯示。</p>` : ""}
+    ${arrived ? `<p style="text-align:center;font-size:48px;font-weight:900;line-height:1.2">到站喇！<span style="display:block;font-size:32px">${esc(alight.nameTc)}</span><span style="display:block;font-size:20px">請落車</span></p>`
+      : warn ? `<p style="text-align:center;font-size:40px;font-weight:900;line-height:1.25">⚠️ 準備落車<span style="display:block;font-size:24px">仲有 ${remaining} 站 · ${esc(alight.nameTc)}</span></p>` : ""}
+    <div class="card" style="text-align:center;padding:22px">
+      <p class="dim small bold" style="margin:0">而家／接近緊</p>
+      <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(current.nameTc)}</p>
+      <p class="dim small bold" style="margin:14px 0 0">下一站</p>
+      <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(next.nameTc)}</p>
+      <p class="bold" style="font-size:18px">去 ${esc(alight.nameTc)} 仲有 ${remaining} 站${dist != null ? ` · 約 ${dist} 米` : ""}</p>
+    </div>
+    <div>${stops.filter((st) => st.seq <= alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("")}</div>
+    <button id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>
+  </div>`;
+  document.getElementById("alightstop")?.addEventListener("click", () => { alightTracking = false; renderAlight(); });
+  locListeners.add(alightLocTick);
+}
+function alightLocTick() {
+  if (!alightTracking || tab !== "remind") { locListeners.delete(alightLocTick); return; }
+  renderAlight();
+}
+// District rain (v3.6 planner weather cards)
+const HK_DISTRICT_CENTROIDS = [
+  ["中西區",22.281,114.155],["灣仔區",22.277,114.173],["東區",22.284,114.225],["南區",22.247,114.158],
+  ["油尖旺區",22.322,114.170],["深水埗區",22.331,114.162],["九龍城區",22.328,114.191],["黃大仙區",22.342,114.193],
+  ["觀塘區",22.313,114.226],["荃灣區",22.371,114.114],["屯門區",22.391,113.977],["元朗區",22.444,114.022],
+  ["北區",22.494,114.138],["大埔區",22.449,114.165],["西貢區",22.382,114.270],["沙田區",22.387,114.195],
+  ["葵青區",22.357,114.129],["離島區",22.257,113.945],
+];
+function districtRainAt(lat, lng) {
+  const districts = weatherCache?.data?.districts;
+  if (!districts?.length || lat == null || lng == null) return null;
+  let best = null;
+  for (const [place, la, ln] of HK_DISTRICT_CENTROIDS) {
+    const d = haversineM(lat, lng, la, ln);
+    if (!best || d < best.d) best = { place, d };
+  }
+  const row = districts.find((x) => x.place === best.place) || districts.find((x) => x.place.replace(/區$/, "") === best.place.replace(/區$/, ""));
+  if (!row) return null;
+  return { district: best.place, rainMm: row.rainMm,
+    icon: row.rainMm >= 2 ? "🌧️" : row.rainMm > 0 ? "🌦️" : "☁️",
+    label: row.rainMm >= 2 ? `有雨（過去一小時 ${row.rainMm} 毫米）` : row.rainMm > 0 ? `微雨（過去一小時 ${row.rainMm} 毫米）` : "過去一小時未錄得雨量" };
+}
+function planWeatherHtml() {
+  const cards = [];
+  const fp = endpointPoint(planFrom); if (fp) cards.push({ role: "起點", ...fp });
+  const first = planResult?.options?.[0];
+  if (first) {
+    const bus = first.legs.filter((l) => l.kind === "bus");
+    bus.slice(0, -1).forEach((l, i) => cards.push({ role: bus.length > 2 ? `轉車 ${i + 1}（方案 1）` : "轉車（方案 1）", nameTc: l.alightTc, lat: l.alightLat, lng: l.alightLng }));
+  }
+  const tp = endpointPoint(planTo); if (tp) cards.push({ role: "目的地", ...tp });
+  if (!cards.length) return "";
+  if (!weatherCache) fetchWeather().then(() => { const z = document.getElementById("planweather"); if (z && tab === "plan") z.innerHTML = planWeatherHtml(); }).catch(() => {});
+  return `<div aria-label="起點轉車目的地天氣" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:8px">
+    ${cards.map((c) => { const r = districtRainAt(c.lat, c.lng);
+      return `<div class="card" style="margin:0;padding:10px 12px"><p class="dim small bold" style="margin:0">${esc(c.role)}</p>
+        <p class="bold" style="margin:2px 0;overflow-wrap:anywhere">${esc(c.nameTc)} ${r ? r.icon : ""}</p>
+        <p class="dim small" style="margin:0">${r ? `${esc(r.district)} · ${esc(r.label)}` : "天氣資料載入中／未能取得"}</p></div>`; }).join("")}
+    </div><p class="dim small">雨量係天文台地區數據，唔係逐個車站；比較方案時會一併考慮步行距離同落雨風險。</p></div>`;
+}
+
 // ---- 說明 (simplified short sections, aligned with the space) ----
 function renderAbout() {
   const sections = [
     ["點用", [
-      "搜尋：搜尋框固定喺「搜尋」頁頂（捲動時都唔走），旁邊有 📍 附近車站同 📷 影相搵站掣；一個搜尋框搵晒路線、車站同地點，結果標明「路線」定「車站 / 地點」；打路線編號（如 1A、968）、站名或地點即時搜尋，點入路線睇沿途車站同下 2–3 班即時班次，點入車站睇嗰站所有路線（有車嘅排最前，冇服務嘅收埋喺底部）。",
-      "我的常用：喺「搜尋」頁搜尋框下面（緊湊卡），最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下 3 班車（車站常用係嗰站所有路線入面最快嗰 3 班，一行一班），車站常用仲會顯示方向（往…方向 · 共 N 條路線），同名車站唔會撈亂。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。打字搜尋時常用會收埋，結果直接喺搜尋框下面顯示；清除搜尋就出返。",
-      "打字開咗鍵盤時，底部選單會自動收埋，唔會遮住搜尋建議；收起鍵盤就會出返。撳搜尋框嘅 ✕ 清除會同時收起鍵盤，底部選單即刻出返。",
-      "同一方向嘅唔同班次版本（停站略有不同）會合併成一張卡，寫明合併咗幾多個版本同站數，唔會重複顯示。車站班次表入面，喺呢站做終點站嘅方向會另外列明「終點站」，唔會顯示上車班次；幾小時後先開出嘅班次唔會扮即時班次。",
-      "附近車站：喺「搜尋」頁頂搜尋框旁邊撳「📍 附近」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
-      "v3.0：行程規劃唔會再建議同路線轉車（例如 43X 轉 43X），終點站可以正常上落車，轉車最少預留 2 分鐘緩衝，最快按真正到達時間排序；特別班次合併成一張卡並寫明，終點站只標「終點站」，過時或重複班次唔會再顯示。",
-      "v3.1：城巴路線（例如 720）車站清單即時顯示，班次載入有時限、部分載入會標明並自動更新；720 唔再誤標循環線，目的地按實際尾站顯示。85K 等尾站重複嘅路線車費正常顯示，冇分段資料嘅程數以「上限估算 ≤」顯示唔再車費不詳。行程規劃會剔除被其他方案全面比下去同重複嘅方案，搜尋結果過時會警告；嶼巴顯示時間表服務時間；網站有新版時會提示更新。",
-      "v3.2：修復路線沿途車站清單空白同撳常用車站冇反應（同一個程式錯誤）；車站清單即時顯示，班次載入失敗會標明唔會無限載入；常用喺資料更新後會自動對返正確車站；網站偵測到新版本會提示更新。",
-      "v3.3：我的常用顯示下 3 班車（一行一班）；上車分段車費已知就顯示實價（例如 85 瀝源邨上車 $7.8，唔再 ≤$7.8），只有冇分段資料先用上限估算；行程規劃過時警告同「↻ 重新搜尋」搬到方案卡上面，保留起點目的地；路線比較總時間差唔過 2 分鐘當差唔多，表後加總結同留意（尾班車、轉乘尾班車接唔到就冇車、轉車緊迫、長步行／落雨、車費不詳、班次過時）；路線尾站重複牌只顯示一張終點站卡；網站新版本提示更頻密檢查。",
-      "v3.4：搜尋框連 📍 附近、📷 影相掣固定喺「搜尋」頁頂，捲動常用／結果時都唔走；我的常用改緊湊卡喺搜尋框下面，打字搜尋時收埋、結果直接喺搜尋框下面，清除就出返。行程規劃撳「比較 (2/2)」會直接捲去路線比較總結；總結文字加返空格（方案 1 快約…）。尾站異體字（恒安／恆安）唔再重複顯示兩張終點站卡。",
-      "v3.5：所有搜尋（主搜尋、行程規劃起點同目的地）常用優先 — 已加星嘅車站／路線排最前並標明「★常用」，其餘按原本相關度。車站頁加「由呢度出發」「去呢度」掣，一撳去行程規劃自動填好起點／目的地；星星搬到車站名右上角，唔再有「加入常用」字。路線站數按實際顯示計（85K 共 16 站，唔再 17）；「恒」統一顯示做「恆」；路線比較表唔再俾主題／浮動掣遮住。",
-      "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。「最快」按連等車總時間排，轉車方案快過直達就會排前。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色，總時間相差唔過 2 分鐘當差唔多唔標贏家，表下面有總結同留意事項（尾班車、轉車緊迫、步行、車費不詳等）；轉排序唔會變走已揀嘅方案。結果過時警告同「↻ 重新搜尋」喺方案卡上面，唔使清走起點目的地再打過。",
-      "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
-      "服務時間：午夜後嘅特別班次會計入前一日服務，寫成「05:30–00:00（特別班次至 01:05）」咁；頭班車／尾班車標籤按真正首尾班次，特別班次開出之後先係尾班車。",
-      "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇同我的常用會保留。",
-      "影相搵站：喺「搜尋」頁頂搜尋框旁邊撳「📷 影相」，影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
-      "站名同路線編號都可以點按跳過去；地圖圖釘點按睇站名。",
-      "右上角可切換淺色／深色模式，選擇會記住；未揀過就跟電話設定。",
-      "行程結果會顯示轉車緩衝時間（落車連步行之後，距離下一班車開出仲有幾多分鐘）；少過 3 分鐘會標明「轉車時間緊迫」。",
-      "天文台發出暴雨或熱帶氣旋警告信號時，頁頂會顯示天氣影響提示，可按 ✕ 關閉；信號解除後自動消失。",
-      "冇網絡時會自動進入離線模式：搜尋同行程規劃用已儲存資料，即時班次暫停更新並標明資料可能過時；網絡恢復後自動重新整理。",
+      "搜尋：打路線編號、站名或地點；點路線睇沿途車站同下 2–3 班車，點車站睇嗰站所有路線。📍 附近、📷 影相喺搜尋框旁邊。",
+      "我的常用：撳左上角 ☆ 加入（最多 5 個），撳 ★ 移除會先確認；常用喺搜尋結果排最前，標明「★常用」。",
+      "行程規劃：揀起點同目的地自動搜尋，比較最快／最平／最少轉乘；可揀出發／到達時間，剔兩個方案可並排比較（連落雨步行風險）。",
+      "沿途天氣：規劃會顯示起點、轉車、目的地嘅天文台地區雨量；落雨時優先直達／同站轉乘、少步行。",
+      "落車提醒：揀路線同落車站後全屏顯示而家／下一站，接近時畫面閃爍警告（只畫面，冇聲），大掣隨時停止；設定會保存，重開撳「繼續提醒」。請保持 app 開住。",
+      "車站頁「由呢度出發／去呢度」一撳填入行程規劃。",
     ]],
     ["車費", [
-      "車費旁邊有「成人／小童／長者 ▾」掣（路線、車站班次表同行程結果入面），點按更改，所有車費包括分段收費同「最平」排名跟住變，選擇會記住。",
-      "小童（12 歲以下）半價，進位到最接近嘅一毫；居民巴士大小同價。",
-      "長者兩蚊兩折：成人車費 $10 或以下俾 $2，$10 以上俾兩折（四捨五入到一毫），原本平過 $2 就俾原價。",
-      "機場 A／NA 線、馬場線、星級專線（P960／P968）、觀光線（H 線、HK1）同要預訂嘅特別服務唔適用兩蚊兩折，會標明「此路線不適用兩蚊兩折」，長者半價。",
+      "車費旁邊可揀成人／小童／長者，選擇會記住；小童半價，長者兩蚊兩折（不適用路線會標明，長者半價）。",
       PROJECTED_FARE_NOTE + "。",
-      "每站顯示由嗰站上車嘅分段車費；冇分段資料嘅顯示全程車費或「車費不詳」，唔會亂估。嶼巴假日票價較高，會另外標明。",
     ]],
     ["要知嘅限制", [
-      "涵蓋九巴、龍運、城巴、嶼巴；嶼巴冇即時到站時間。",
-      "🚌 係按即時到站時間推算巴士去緊邊站，唔係 GPS，可能差一站。",
-      "冇乘客量同逐站有蓋資料，所以唔顯示擠迫程度同遮蓋。",
-      "車站暫停／遷移通告以運輸署交通通告為準；巴士公司自己公佈嘅安排可能冇顯示，冇警告唔代表車站一定正常。",
-      "特別日子路線（賽馬日、清明節／重陽節、活動散場）以營辦商公布為準；觀光／特別服務行程規劃唔會建議搭。",
-      "公眾假期列到 2027 年；步行路線按行人網絡估算，未必反映臨時封路。",
-      "頁底「更新資料」會先讀網站每日自動更新嘅資料檔案（每日凌晨由官方數據源重建），冇檔案或者檔案太舊先直接向官方數據源下載最新路線／站序，結果儲存在電話，唔使換檔案；九巴車站沿用現有資料，站序出現新車站先逐個下載。個別階段暫時失敗會自動重試，部分更新會標明邊部分沿用現有資料，完全失敗會保留現有資料並顯示邊個數據源出問題。車費、服務時間同班次密度沿用檔案內置資料，城巴全新路線同已取消路線要新版檔案先反映；程式功能更新亦要換新版 index.html。",
+      "涵蓋九巴、龍運、城巴、嶼巴；嶼巴冇即時到站時間。🚌 係按到站時間推算，唔係 GPS。",
+      "冇乘客量同逐站有蓋資料；車站通告以運輸署為準，冇警告唔代表一定正常。",
+      "落車提醒靠 GPS，隧道／室內可能唔準，請同時睇車上顯示；鎖屏／背景唔會追蹤。",
+      "影相搵站喺電話運行，相片唔會離開部電話；空間版本用 AI 讀相，準確度較高。",
       `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}）；唔同即係其中一個未更新。`,
+      "v3.6：修復載入後撳唔到、被比下去嘅規劃方案、舊規劃結果、車站重複版本、過時班次、時間顯示（香港時間）、浮動掣重疊、弱搜尋結果；星星搬到左上角；同名車站唔再兜圈規劃；說明簡化；新增落車提醒同規劃沿途天氣。",
     ]],
   ];
   $app.innerHTML = `
