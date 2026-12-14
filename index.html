@@ -137,6 +137,8 @@ footer button{color:var(--accent);font-weight:800;text-decoration:underline;text
 .modal .cancel{border:1px solid var(--border)}
 .modal .remove{background:#b3261e;color:#fff}
 .modal .wide{width:100%;margin-top:16px;background:var(--accent);color:var(--on-accent)}
+/* v2.9: update toast above tab bar */
+#updatetoast{position:fixed;left:16px;right:16px;bottom:calc(76px + env(safe-area-inset-bottom));z-index:1400;max-width:448px;margin:0 auto;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px 16px;font-size:14px;font-weight:700;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.5);display:none}
 .comparebar{position:fixed;left:0;right:0;bottom:calc(64px + env(safe-area-inset-bottom));z-index:1250;padding:0 16px}
 .comparebar .inner{max-width:760px;margin:0 auto;display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:8px 14px;box-shadow:0 4px 20px rgba(0,0,0,.45)}
 .comparebar .go{flex:1;background:var(--accent);color:var(--on-accent);font-weight:800;border-radius:10px;padding:12px;min-height:48px}
@@ -180,7 +182,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v2.8";
+const APP_VERSION = "v2.9";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -225,12 +227,14 @@ function bindLiveSearch(input, onQuery, onEnter) {
     if (onEnter) onEnter(input.value);
   });
   if (clearBtn) {
-    clearBtn.addEventListener("mousedown", (e) => e.preventDefault()); // keep focus/keyboard
+    clearBtn.addEventListener("mousedown", (e) => e.preventDefault());
     clearBtn.addEventListener("click", () => {
       input.value = "";
       syncClear();
       commit();
-      input.focus();
+      // v2.9: clear blurs — keyboard dismisses and the bottom tabs
+      // return at once (refocus trapped them hidden; 說明 untappable).
+      input.blur();
     });
   }
   syncClear();
@@ -438,6 +442,10 @@ function specialSnapshot(r) {
 for (const r of ROUTES) {
   const snap = specialSnapshot(r);
   r.specialNoteTc = snap?.noteTc ? snap.noteTc : null;
+  // v2.9: $0 fare = no weekday fare published (NLB 1R Sunday-only,
+  // holiday $56.5) — never a free bus.
+  if (r.fare != null && r.fare <= 0) r.fare = null;
+  if (r.fareHoliday != null && r.fareHoliday <= 0) r.fareHoliday = null;
   if (r.fare == null && snap?.fare != null) r.fare = snap.fare;
   if (["347", "388", "101R", "102R", "73S", "76S", "63R", "46R", "6R", "71P"].includes(String(r.route).toUpperCase())
     || /^(PB|PN)/.test(String(r.route).toUpperCase())
@@ -577,7 +585,8 @@ function countdownText(iso, nowMs) {
   return diffMin <= 0 ? "即將到站" : `${diffMin} 分鐘`;
 }
 const isArrivingEta = (iso, nowMs) => { const d = new Date(iso).getTime() - nowMs; return d <= 90000 && d >= -180000; };
-const freshEtas = (etas, nowMs) => etas.filter((e) => new Date(e.eta).getTime() >= nowMs - 180000);
+// v2.9 future cap 150 min: next-service-period ETAs hours ahead are not live buses.
+const freshEtas = (etas, nowMs) => etas.filter((e) => { const t = new Date(e.eta).getTime(); return t >= nowMs - 180000 && t <= nowMs + 150 * 60000; });
 function haversineM(aLat, aLng, bLat, bLng) {
   const R = 6371000, dLat = (bLat - aLat) * Math.PI / 180, dLng = (bLng - aLng) * Math.PI / 180;
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(aLat * Math.PI / 180) * Math.cos(bLat * Math.PI / 180) * Math.sin(dLng / 2) ** 2;
@@ -760,12 +769,17 @@ function firstLastForEta(r, seq, etaMs) {
   for (const dayOffset of [0, -1]) {
     const p = hktParts(new Date(etaMs + dayOffset * 86400000));
     const midnight = hktMidnight(p.ymd).getTime();
+    // v2.9: only the day's TRUE first/last (split-period routes: the
+    // morning period's end is not the 尾班車）.
+    let dayFirst = null, dayLast = null;
     for (const svc of serviceOn(r, p.serviceDay)) {
       if (svc.first < 240 && svc.last >= 1200 && svc.specialLast == null) continue;
-      if (Math.abs(etaMs - (midnight + (svc.first + offsetMin) * 60000)) <= tolMs) isFirst = true;
+      if (dayFirst == null || svc.first < dayFirst) dayFirst = svc.first;
       const effLast = svc.specialLast ?? svc.last;
-      if (Math.abs(etaMs - (midnight + (effLast + offsetMin) * 60000)) <= tolMs) isLast = true;
+      if (dayLast == null || effLast > dayLast) dayLast = effLast;
     }
+    if (dayFirst != null && Math.abs(etaMs - (midnight + (dayFirst + offsetMin) * 60000)) <= tolMs) isFirst = true;
+    if (dayLast != null && Math.abs(etaMs - (midnight + (dayLast + offsetMin) * 60000)) <= tolMs) isLast = true;
   }
   return { isFirst, isLast };
 }
@@ -861,7 +875,10 @@ function boardingFare(r, seq, date) {
   if (seq >= total) return null;
   if (r.src === "nlb") {
     const f = r.nlbFares ? r.nlbFares[seq - 1] : null;
-    return f != null && f > 0 ? nlbFareForDate(r, f, date).fare : null;
+    if (f != null && f > 0) return nlbFareForDate(r, f, date).fare;
+    // Sunday-only NLB (1R): $0 weekday sectional; published holiday
+    // full fare applies, never $0.
+    return r.fareHoliday != null && r.fareHoliday > 0 ? r.fareHoliday : null;
   }
   return fareStagesPrice(r, seq, total);
 }
@@ -883,7 +900,10 @@ function legFareInner(r, onSeq, offSeq, date) {
       const { fare, estimate } = nlbFareForDate(r, f, date);
       return { fare, kind: estimate ? "sectional-estimate" : "sectional", tapOut: false };
     }
-    return r.fare != null ? { fare: r.fare, kind: "full", tapOut: false } : null;
+    const p = hktParts(date || new Date());
+    if (r.fareHoliday != null && r.fareHoliday > 0 && (p.weekdayMon0 === 6 || HK_HOLIDAYS.has(p.ymd)))
+      return { fare: r.fareHoliday, kind: "full", tapOut: false };
+    return r.fare != null && r.fare > 0 ? { fare: r.fare, kind: "full", tapOut: false } : null;
   }
   const exact = fareStagesPrice(r, onSeq, offSeq);
   if (exact != null) {
@@ -892,7 +912,7 @@ function legFareInner(r, onSeq, offSeq, date) {
   }
   const board = boardingFare(r, onSeq, date);
   if (board != null) return { fare: board, kind: "sectional", tapOut: false };
-  return r.fare != null ? { fare: r.fare, kind: "full", tapOut: false } : null;
+  return r.fare != null && r.fare > 0 ? { fare: r.fare, kind: "full", tapOut: false } : null;
 }
 const fareKindLabel = (f) => f.kind === "sectional" ? (f.tapOut ? "分段 · 需落車再拍卡" : "分段") : f.kind === "sectional-estimate" ? "分段估算" : "全程估算";
 function frontFare(r) {
@@ -932,7 +952,7 @@ async function mapLimit(items, limit, fn) {
   }));
   return out;
 }
-const etaFresh = (iso) => { const t = new Date(iso).getTime(); return Number.isFinite(t) && t >= Date.now() - 90000; };
+const etaFresh = (iso) => { const t = new Date(iso).getTime(); const now = Date.now(); return Number.isFinite(t) && t >= now - 90000 && t <= now + 150 * 60000; };
 
 // Live ETAs for one route direction at one stop (official feeds).
 // KMB stop-eta responses are shared across routes at the same stop.
@@ -2105,7 +2125,7 @@ function resetTabState() {
   planFromText = ""; planToText = ""; planTimeVal = "";
   planResult = null; planError = ""; planPending = false;
   planRunSeq++;
-  compareIds = []; compareOpen = false; nearbyOpen = false;
+  compareKeys = []; compareOpen = false; nearbyOpen = false;
 }
 function setTab(t, opts) {
   resetTabState();
@@ -2502,21 +2522,46 @@ async function fetchSameOriginData() {
   } catch { return null; }
 }
 
+// v2.9 update toast: footer status text was invisible / wiped by
+// re-renders. Fixed toast above the tab bar carries every stage.
+let toastTimer = 0;
+function showUpdateToast(text) {
+  let el = document.getElementById("updatetoast");
+  if (!el) {
+    el = document.createElement("button");
+    el.id = "updatetoast";
+    el.type = "button";
+    el.setAttribute("role", "status");
+    el.addEventListener("click", () => { el.style.display = "none"; });
+    document.body.appendChild(el);
+  }
+  el.textContent = text;
+  el.setAttribute("aria-label", `更新資料狀態：${text}，點按關閉`);
+  el.style.display = "block";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.style.display = "none"; }, 8000);
+}
 document.addEventListener("click", async (e) => {
   if (!e.target.closest || !e.target.closest("#dataupdatebtn") || dataUpdating) return;
   dataUpdating = true;
   const btn = document.getElementById("dataupdatebtn");
   const status = document.getElementById("dataupdatestatus");
-  const say = (t) => { const el = document.getElementById("dataupdatestatus"); if (el) el.textContent = t; };
+  const say = (t) => {
+    const el = document.getElementById("dataupdatestatus");
+    if (el) el.textContent = t;
+    showUpdateToast(t.trim());
+  };
+  say(" 更新資料中…檢查網站資料檔案中…");
   if (btn) { btn.disabled = true; btn.textContent = "更新中…"; }
   try {
-    say(" 檢查網站資料檔案中…");
     const fileData = await fetchSameOriginData();
     const fileFresh = fileData
       && Date.now() - new Date(fileData.builtAt).getTime() < 48 * 3600 * 1000;
     const fileNewer = fileData && (!DATA.builtAt || fileData.builtAt > DATA.builtAt);
     if (fileFresh && !fileNewer) {
-      say(" 已是最新資料。");
+      const ymd = hktParts(new Date(fileData.builtAt)).ymd;
+      const stamp = `${ymd.slice(8, 10)}/${ymd.slice(5, 7)} ${clockOf(fileData.builtAt)}`;
+      say(` ✓ 資料已是最新 · ${stamp}`);
       return;
     }
     let result;
@@ -2685,7 +2730,8 @@ function routeCardHtml(r) {
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
     <span class="enname" style="display:block">${esc(r.origEn)} → ${esc(r.destEn)}</span>
     ${r.specialNoteTc ? `<span class="small bold" style="display:block;color:#ffd34d">${esc(r.specialNoteTc)}</span>` : ""}
-    <span class="fareline" style="display:block">${r.fare != null ? `全程 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}，長者半價</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
+    <span class="fareline" style="display:block">${r.fare != null && r.fare > 0 ? `全程 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}，長者半價</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
+    ${r.variantNoteTc ? `<span class="dim small" style="display:block">${esc(r.variantNoteTc)}</span>` : ""}
   </button></div>`;
 }
 function bindRouteCards(root, backLabel) {
@@ -2704,7 +2750,30 @@ function searchRoutes(q) {
   hits.sort((a, b) => (Number(b.route.toUpperCase() === qUp) - Number(a.route.toUpperCase() === qUp))
     || a.route.localeCompare(b.route, "en", { numeric: true }) || a.co.localeCompare(b.co)
     || a.bound.localeCompare(b.bound) || a.serviceType - b.serviceType);
-  return hits;
+  // v2.9: merge service variants displaying identically (87K O|1 16站
+  // + O|2 15站， 11 I|1/I|2) into one card naming the difference.
+  const merged = [], byDisplay = new Map();
+  for (const r of hits) {
+    const k = `${r.co}|${r.route}|${r.bound}|${r.origTc}|${r.destTc}`;
+    const prev = byDisplay.get(k);
+    if (!prev) {
+      const entry = { route: r, counts: [r.stopIdxs.length], variants: 1 };
+      byDisplay.set(k, entry);
+      merged.push(r);
+      r.variantNoteTc = null;
+    } else {
+      prev.variants++;
+      if (!prev.counts.includes(r.stopIdxs.length)) prev.counts.push(r.stopIdxs.length);
+    }
+  }
+  for (const entry of byDisplay.values()) {
+    if (entry.variants < 2) continue;
+    const counts = [...entry.counts].sort((a, b) => a - b);
+    entry.route.variantNoteTc = counts.length > 1
+      ? `已合併 ${entry.variants} 個班次版本（${counts.join("／")} 站，停站略有不同）`
+      : `已合併 ${entry.variants} 個班次版本`;
+  }
+  return merged;
 }
 function routeResultsHtml(q) {
   if (!q) return "";
@@ -2789,7 +2858,8 @@ async function loadFavouriteLive() {
       } else {
         const g = GROUPS[f.groupIdx];
         if (!g) { zone.textContent = "搵唔到呢個車站，請移除再加入。"; return; }
-        const entries = [...groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({ r: ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }));
+        const entries = [...groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({ r: ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }))
+          .filter((e) => !(e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length));
         const results = await mapLimit(entries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, STOPS[e.stopIdx]) }));
         const live = results.filter((x) => freshEtas(x.eta.etas, Date.now()).length)
           .sort((a, b) => a.eta.etas[0].eta.localeCompare(b.eta.etas[0].eta))[0];
@@ -2880,7 +2950,7 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     <div style="margin-top:6px"><span class="routeno" style="font-size:28px">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>
     <div class="stopname" style="text-decoration:none;font-size:19px">${esc(r.origTc)} → ${esc(r.destTc)}</div>
     <div class="enname">${esc(r.origEn)} → ${esc(r.destEn)}</div>
-    <div class="fareline" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span>${r.fare != null ? `全程車費 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}</span>` : ""}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${r.stopIdxs.length} 站</span>${fareChipHtml()}</div>
+    <div class="fareline" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span>${r.fare != null && r.fare > 0 ? `全程車費 ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${excludedNote(r.route, r.co) ? ` · <span style="color:#ffd34d;font-weight:700">${excludedNote(r.route, r.co)}</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `全程車費（星期日／公眾假期）${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${r.stopIdxs.length} 站</span>${fareChipHtml()}</div>
     <div class="dim" style="font-size:12px;margin-top:2px">${PROJECTED_FARE_NOTE}</div>
     ${r.specialNoteTc ? `<div class="small bold" style="color:#ffd34d">${esc(r.specialNoteTc)}</div>` : ""}
     ${svcText ? `<div class="dim small">服務時間（總站開出）：${esc(svcText)}</div>` : ""}
@@ -3480,13 +3550,17 @@ async function loadBoard(g, silent) {
   const status = document.getElementById("boardstatus");
   if (status && !silent) status.textContent = "載入即時班次中…";
   const entries = [...groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({ r: ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }));
-  const results = await mapLimit(entries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, STOPS[e.stopIdx]) }));
+  // v2.9: direction ending at this stop = terminus, alighting only.
+  // groupRoutes keeps the earliest seq, so circular termini (seq 1)
+  // stay boarding. Terminus rows never fetch/show a boarding ETA.
+  for (const e of entries) e.terminus = e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length;
+  const results = await mapLimit(entries, 8, async (e) => ({ ...e, eta: e.terminus ? { etas: [], remarks: [], ok: true } : await liveEtasAtStop(e.r, STOPS[e.stopIdx]) }));
   if (view.name !== "board" || view.groupIdx !== g.idx) return;
   const byKey = new Map();
   for (const row of results) {
     const k = `${row.r.co}|${row.r.route}|${flat(row.r.destTc.replace(/[(（]循環線[)）]$/, ""))}`; // circular variants merge, as in space
     const prev = byKey.get(k);
-    const score = (x) => (x.eta.etas.length ? 0 : 2) + (x.r.serviceType === 1 ? 0 : 1);
+    const score = (x) => (x.terminus ? 10 : x.eta.etas.length ? 0 : 2) + (x.r.serviceType === 1 ? 0 : 1);
     if (!prev || score(row) < score(prev)) byKey.set(k, row);
   }
   boardCache = [...byKey.values()];
@@ -3503,8 +3577,8 @@ function boardRowHtml(row, viaTc, g) {
   const first = susp ? null : fresh[0];
   const longLabel = !first && !susp && r.src !== "nlb" && row.eta.ok ? (row.eta.remarks[0] || serviceLabel(r)) : null;
   const fare = boardingFare(r, row.seq);
-  const fareIsFull = fare == null && r.fare != null;
-  const fareVal = fare != null ? fare : r.fare;
+  const fareIsFull = fare == null && r.fare != null && r.fare > 0;
+  const fareVal = fare != null && fare > 0 ? fare : r.fare != null && r.fare > 0 ? r.fare : null;
   let countdown;
   if (susp) countdown = `<div class="countdown none">此站暫停使用</div>`;
   else if (r.src === "nlb") countdown = `<div class="countdown none">未有即時班次資料</div>`;
@@ -3554,16 +3628,19 @@ function drawBoard(g, rows) {
   };
   const isSuspended = (row) => suspendedSeqs(noticesForRoute(row.r)).has(row.seq);
   const matched = rows.map((row) => ({ row, m: match(row) })).filter((x) => x.m);
-  const live = matched.filter((x) => x.row.eta.etas.length && !isSuspended(x.row))
+  const live = matched.filter((x) => !x.row.terminus && x.row.eta.etas.length && !isSuspended(x.row))
     .sort((a, b) => a.row.eta.etas[0].eta.localeCompare(b.row.eta.etas[0].eta));
-  const noBus = matched.filter((x) => !(x.row.eta.etas.length && !isSuspended(x.row)))
+  const terminus = matched.filter((x) => x.row.terminus)
+    .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
+  const noBus = matched.filter((x) => !x.row.terminus && !(x.row.eta.etas.length && !isSuspended(x.row)))
     .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
   const searching = q.length > 0;
   list.innerHTML = `
     ${searching
       ? `<p class="dim small">搵到 ${matched.length} 條路線${noBus.length ? `，${noBus.length} 條暫無班次／不設服務（已喺下面展開）` : ""}</p>`
-      : `<p class="dim small">共 ${matched.length} 條路線 · 即時班次 ${live.length} 條${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 條` : ""}</p>`}
+      : `<p class="dim small">共 ${matched.length} 條路線 · 即時班次 ${live.length} 條${terminus.length ? ` · 終點站只落車 ${terminus.length} 條` : ""}${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 條` : ""}</p>`}
     ${live.map((x) => boardRowHtml(x.row, x.m.via, g)).join("")}
+    ${terminus.length ? `<div class="card"><p class="dim small bold" style="margin:0">終點站 · 只落車（${terminus.length} 條）</p>${terminus.map((x) => `<button class="tapblock" data-route="${x.row.r.idx}" data-seq="${x.row.seq}" aria-label="路線 ${esc(x.row.r.route)} 往 ${esc(x.row.r.destTc)}，終點站只落車，查看沿途車站" style="padding:4px 0"><span class="routeno" style="font-size:16px">${esc(x.row.r.route)}</span> <span class="dim small">往${esc(x.row.r.destTc)}方向：終點站 · 只落車，不顯示上車班次</span></button>`).join("")}</div>` : ""}
     ${noBus.length ? (searching
       ? `<h2>暫無班次 / 今日不設服務（符合搜尋 ${noBus.length} 條）</h2>` + noBus.map((x) => boardRowHtml(x.row, x.m.via, g)).join("")
       : `<div class="card"><button class="collapsehead" id="expandnobus" aria-expanded="${boardExpanded}" aria-label="暫無班次或今日不設服務的路線，共 ${noBus.length} 條，${boardExpanded ? "收起" : "展開"}"><span>暫無班次 / 今日不設服務（${noBus.length} 條）</span><span class="expandlabel">${boardExpanded ? "收起 ▴" : "展開 ▾"}</span></button><div id="nobuslist" style="display:${boardExpanded ? "block" : "none"}">${boardExpanded ? noBus.map((x) => boardRowHtml(x.row, x.m.via, g)).join("") : ""}</div></div>`)
@@ -3659,7 +3736,10 @@ let planFrom = null, planTo = null, planSort = "fastest", planMode = "now";
 let planFromText = "", planToText = "";
 let planTimeVal = "";
 let planResult = null; // {options, raining, messageTc, noServiceCount, submittedSort, peakHeading}
-let compareIds = [], compareOpen = false; // 路線比較 (v2.6): tick 2 options
+let compareKeys = [], compareOpen = false; // 路線比較 (v2.6): tick 2 options
+// v2.9: selection keyed by option signature, not list index, so
+// re-sorting keeps the same two options ticked.
+const planOptionKey = (opt) => opt.legs.filter((l) => l.kind === "bus").map((l) => `${l.r.route}:${l.boardTc}>${l.alightTc}`).join("+") + `|${opt.depart.getTime()}|${opt.arrive.getTime()}|${opt.walkOnly ? "walk" : ""}`;
 let planError = "", planPending = false;
 let planRunSeq = 0; // supersedes stale auto-search runs (swap/tab-clear mid-search)
 function defaultPlanTime() {
@@ -4304,7 +4384,8 @@ async function computePlan() {
 }
 function rankPlanOptions(options, sort, raining) {
   const walkMinOf = (o) => o.legs.reduce((s, l) => s + (l.kind === "walk" ? (l.walkMin || 0) : 0), 0);
-  const effective = (o) => o.totalMin + o.transfers * 2 + (raining ? walkMinOf(o) : 0);
+  // v2.9: no hidden +2min/transfer — 最快 is true total time (62min transfer beats 64min direct). Rain walk double-count stays, stated in the banner.
+  const effective = (o) => o.totalMin + (raining ? walkMinOf(o) : 0);
   const sortFns = {
     fastest: (a, b) => effective(a) - effective(b) || (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity),
     cheapest: (a, b) => (convertedTotalOf(a) ?? Infinity) - (convertedTotalOf(b) ?? Infinity) || effective(a) - effective(b),
@@ -4546,7 +4627,7 @@ async function runPlan() {
     }
   }
   const seq = ++planRunSeq;
-  compareIds = []; compareOpen = false;
+  compareKeys = []; compareOpen = false;
   planPending = true;
   renderPlan();
   const started = Date.now();
@@ -4601,8 +4682,8 @@ function planCardHtml(opt, index, shown) {
   const endWalk = opt.legs.find((l) => l.kind === "walk" && l.walkKind === "place-end");
   const basisLabel = opt.walkOnly ? "步行" : opt.basis === "live" ? "即時班次" : opt.basis === "mixed" ? "即時＋時間表" : "時間表預估";
   const tags = [];
-  if (planSort === "fastest" && index === 0) tags.push(`<span class="tag accent">最快</span>`);
-  if (planSort === "cheapest" && index === 0) tags.push(`<span class="tag accent">最平</span>`);
+  if (planSort === "fastest" && opt.totalMin === Math.min(...shown.map((o) => o.totalMin))) tags.push(`<span class="tag accent">最快</span>`);
+  if (planSort === "cheapest" && (convertedTotalOf(opt) ?? Infinity) === Math.min(...shown.map((o) => convertedTotalOf(o) ?? Infinity))) tags.push(`<span class="tag accent">最平</span>`);
   if (opt.walkOnly) tags.push(`<span class="tag">🚶 步行直達 · 不用搭車</span>`);
   else if (opt.transfers >= 2) tags.push(`<span class="tag">轉車兩次</span>`);
   // Walking tags account for EVERY walk, not just transfer walks:
@@ -4642,7 +4723,7 @@ function planCardHtml(opt, index, shown) {
   }).join(" · ") : "";
   const lastLegs = busLegs.filter((l) => l.isLast && l.dep && lastBusMins(l.dep.toISOString(), true) != null);
   return `<div class="card" data-plan-card="${index}" id="plan-card-${index}">
-    ${shown.length > 1 ? `<label class="cmpcheck"><input type="checkbox" data-compare="${index}" ${compareIds.includes(index) ? "checked" : ""} ${compareIds.length >= 2 && !compareIds.includes(index) ? "disabled" : ""} aria-label="比較呢個方案">比較${compareIds.length >= 2 && !compareIds.includes(index) ? `<span class="dim small" style="font-weight:400">（已揀 2 個）</span>` : ""}</label>` : ""}
+    ${shown.length > 1 ? `<label class="cmpcheck"><input type="checkbox" data-compare="${index}" ${compareKeys.includes(planOptionKey(opt)) ? "checked" : ""} ${compareKeys.length >= 2 && !compareKeys.includes(planOptionKey(opt)) ? "disabled" : ""} aria-label="比較呢個方案">比較${compareKeys.length >= 2 && !compareKeys.includes(planOptionKey(opt)) ? `<span class="dim small" style="font-weight:400">（已揀 2 個）</span>` : ""}</label>` : ""}
     <div aria-label="方案特點">${tags.join("")}</div>
     ${lastLegs.map((l) => lastBusCountdownHtml(l.dep.toISOString(), true, "開出")).join("")}
     <div class="planhead">
@@ -4670,7 +4751,7 @@ function planCardHtml(opt, index, shown) {
   </div>`;
 }
 function planCompareHtml(shown) {
-  const [ia, ib] = compareIds;
+  const [ia, ib] = compareKeys.map((k) => shown.findIndex((o) => planOptionKey(o) === k));
   const a = shown[ia], b = shown[ib];
   if (!compareOpen || !a || !b) return "";
   const routesOf = (o) => o.legs.filter((l) => l.kind === "bus").map((l) => l.r.route).join(" → ") || "步行直達";
@@ -4704,8 +4785,8 @@ function planResultsHtml() {
     ${shown.length > 1 ? `<p class="dim small">剔兩個方案嘅「比較」，再撳下面「比較 (2/2)」並排睇。</p>` : ""}
     ${planCompareHtml(shown)}
     ${shown.map((o, i) => planCardHtml(o, i, shown)).join("")}
-    ${compareIds.length && !compareOpen ? `<div class="comparebar"><div class="inner"><button class="go" id="comparego" ${compareIds.length < 2 ? "disabled" : ""} aria-label="比較已揀方案（${compareIds.length}/2）">比較 (${compareIds.length}/2)${compareIds.length < 2 ? " · 揀多一個" : ""}</button><button class="dim bold" id="compareclear" aria-label="清除比較選擇">清除</button></div></div>` : ""}
-    ${compareIds.length && !compareOpen ? `<div style="height:96px" aria-hidden="true"></div>` : ""}
+    ${compareKeys.length && !compareOpen ? `<div class="comparebar"><div class="inner"><button class="go" id="comparego" ${compareKeys.length < 2 ? "disabled" : ""} aria-label="比較已揀方案（${compareKeys.length}/2）">比較 (${compareKeys.length}/2)${compareKeys.length < 2 ? " · 揀多一個" : ""}</button><button class="dim bold" id="compareclear" aria-label="清除比較選擇">清除</button></div></div>` : ""}
+    ${compareKeys.length && !compareOpen ? `<div style="height:96px" aria-hidden="true"></div>` : ""}
     ${planResult.noServiceCount > 0 ? `<p class="dim small">另有 ${planResult.noServiceCount} 個方案因當日無服務、已過尾班車或資料不足而未有列出。</p>` : ""}
     <p class="dim small">車費按上落車站分段收費計（冇分段資料嘅程數標明「全程估算」）。行車時間按運輸署資料估算，「即時班次」出發時間來自即時數據。</p>`;
 }
@@ -4716,12 +4797,13 @@ function bindPlanCards() {
   bindRouteCards(zone, "返回行程規劃");
   zone.querySelectorAll("[data-compare]").forEach((cb) => cb.addEventListener("change", () => {
     const i = +cb.dataset.compare;
+    const k = planOptionKey(planResult._shown[i]);
     compareOpen = false;
-    compareIds = compareIds.includes(i) ? compareIds.filter((x) => x !== i) : compareIds.length >= 2 ? compareIds : [...compareIds, i];
+    compareKeys = compareKeys.includes(k) ? compareKeys.filter((x) => x !== k) : compareKeys.length >= 2 ? compareKeys : [...compareKeys, k];
     renderPlan();
   }));
   document.getElementById("comparego")?.addEventListener("click", () => { compareOpen = true; renderPlan(); window.scrollTo({ top: 0, behavior: "smooth" }); });
-  document.getElementById("compareclear")?.addEventListener("click", () => { compareIds = []; renderPlan(); });
+  document.getElementById("compareclear")?.addEventListener("click", () => { compareKeys = []; renderPlan(); });
   document.getElementById("compareclose")?.addEventListener("click", () => { compareOpen = false; renderPlan(); });
   zone.querySelectorAll("[data-compareopen]").forEach((b) => b.addEventListener("click", () => {
     const idx = +b.dataset.compareopen;
@@ -4806,9 +4888,10 @@ function renderAbout() {
     ["點用", [
       "搜尋：一個搜尋框搵晒路線、車站同地點，結果標明「路線」定「車站 / 地點」；打路線編號（如 1A、968）、站名或地點即時搜尋，點入路線睇沿途車站同下 2–3 班即時班次，點入車站睇嗰站所有路線（有車嘅排最前，冇服務嘅收埋喺底部）。",
       "我的常用：喺「搜尋」頁頂，最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下一班車，車站常用仲會顯示方向（往…方向 · 共 N 條路線），同名車站唔會撈亂。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。",
-      "打字開咗鍵盤時，底部選單會自動收埋，唔會遮住搜尋建議；收起鍵盤就會出返。",
+      "打字開咗鍵盤時，底部選單會自動收埋，唔會遮住搜尋建議；收起鍵盤就會出返。撳搜尋框嘅 ✕ 清除會同時收起鍵盤，底部選單即刻出返。",
+      "同一方向嘅唔同班次版本（停站略有不同）會合併成一張卡，寫明合併咗幾多個版本同站數，唔會重複顯示。車站班次表入面，喺呢站做終點站嘅方向會另外列明「終點站 · 只落車」，唔會顯示上車班次；幾小時後先開出嘅班次唔會扮即時班次。",
       "附近車站：喺「搜尋」頁撳「📍 附近車站」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
-      "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色。",
+      "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。「最快」按連等車總時間排，轉車方案快過直達就會排前。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色；轉排序唔會變走已揀嘅方案。",
       "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
       "服務時間：午夜後嘅特別班次會計入前一日服務，寫成「05:30–00:00（特別班次至 01:05）」咁；頭班車／尾班車標籤按真正首尾班次，特別班次開出之後先係尾班車。",
       "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇同我的常用會保留。",
