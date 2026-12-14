@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Cache-Control" content="no-cache">
-<meta name="hkbus-version" content="v3.6">
+<meta name="hkbus-version" content="v3.7">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -28,7 +28,7 @@ body{padding-top:env(safe-area-inset-top)}
 button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;background:none;border:none;padding:0;min-height:44px}
 a{color:var(--accent)}
-#app{max-width:760px;margin:0 auto;padding:56px 18px calc(144px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
+#app{max-width:760px;margin:0 auto;padding:8px 18px calc(144px + env(safe-area-inset-bottom));display:flex;flex-direction:column;min-height:100dvh}
 h1{font-size:22px;margin:8px 0 4px}
 h2{font-size:19px;margin:24px 0 12px}
 .sub{color:var(--dim);font-size:13px;margin:0 0 14px;line-height:1.65}
@@ -44,7 +44,7 @@ h2{font-size:19px;margin:24px 0 12px}
 .iconbtn .lb{font-size:10px;font-weight:700}
 .iconbtn.on{border-color:var(--accent);color:var(--accent)}
 .favcard{padding:8px 12px;margin:8px 0}
-#plan-compare{scroll-margin-top:calc(68px + env(safe-area-inset-top))} /* v3.5: clear fixed theme pill */
+#plan-compare{scroll-margin-top:16px}
 #nearbyzone,#photozone{scroll-margin-top:76px}
 .searchwrap{position:relative;flex:1;min-width:0}
 .searchrow input{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 52px 12px 12px;font-size:16px;min-height:48px}
@@ -131,8 +131,9 @@ input[type=datetime-local]{width:100%;background:var(--surface);border:1px solid
 .farenote{flex:1;min-width:0;line-height:1.5;padding-top:2px}
 .etastatus{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px;margin:8px 0}
 .refreshbtn{color:var(--accent);font-weight:800;min-height:44px;padding:8px;white-space:nowrap}
-#themebtn{position:fixed;top:calc(8px + env(safe-area-inset-top));right:14px;z-index:1002;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:8px 14px;min-height:44px;font-weight:800;color:var(--accent);box-shadow:0 4px 16px rgba(0,0,0,.35)}
-#offlinebar{display:none;max-width:760px;margin:52px auto 0;padding:0 18px}
+/* v3.7 defect 6: theme pill in normal flow (was fixed, covering help text / planner fares while scrolling) */
+#themebtn{display:block;margin:calc(8px + env(safe-area-inset-top)) 14px 0 auto;background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:8px 14px;min-height:44px;font-weight:800;color:var(--accent)}
+#offlinebar{display:none;max-width:760px;margin:8px auto 0;padding:0 18px}
 #offlinebar .inner{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:12px;padding:12px 16px;line-height:1.6}
 .signalbar{border:1px solid var(--warn-border);background:var(--warn-bg);border-radius:12px;padding:14px 16px;margin:14px 0;line-height:1.65;display:flex;gap:8px;align-items:flex-start}
 .signalbar button{flex:none;padding:4px 10px;font-weight:800;color:var(--dim)}
@@ -199,7 +200,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v3.6";
+const APP_VERSION = "v3.7";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -2245,9 +2246,9 @@ function goBack() {
   if (navDepth > 0) { navDepth--; history.back(); }
   else navigate({ name: "home" }, tab, true);
 }
-// Tab switch clears everything (Crystal, v1.9, option 2): every
-// tab-bar tap resets inputs, selections and results to a fresh
-// screen. Fare-type selection (localStorage), weather and the
+// Tab switch clears search/board (Crystal, v1.9, option 2);
+// v3.7 defect 8: 行程規劃 state is preserved across tab switches.
+// Fare-type selection (localStorage), weather and the
 // version footer stay. 返回 within a tab never calls this, so
 // back-navigation keeps its context. The one exception is the
 // explicit 去車站搜尋 button, which carries its query across on
@@ -2256,11 +2257,11 @@ function resetTabState() {
   routeQuery = ""; routeLimit = 30; routeStopLimit = 15;
   photoState = { open: false };
   boardQuery = ""; boardCache = null; boardExpanded = false;
-  planFrom = null; planTo = null; planSort = "fastest"; planMode = "now";
-  planFromText = ""; planToText = ""; planTimeVal = "";
-  planResult = null; planError = ""; planPending = false;
-  planRunSeq++;
-  compareKeys = []; compareOpen = false; nearbyOpen = false;
+  // v3.7 (defect 8): planner state (endpoints, texts, mode/time,
+  // sort, results, compare selection) survives tab switches; the
+  // stale-result warning still guards old plans. Only search /
+  // board / nearby reset.
+  nearbyOpen = false;
 }
 function setTab(t, opts) {
   resetTabState();
@@ -2760,13 +2761,25 @@ function searchGroups(q) {
   const fq = flat(q);
   if (!fq) return { groups: [], total: 0, fuzzy: false };
   const scored = [];
+  // v3.7 (defect 9): route-like query (1A) must token-match a stop
+  // name — "TERMINAL 1 (ALIGHTING STOP)" / "Block 1, A Kung Ngam"
+  // contain 1A only across a word boundary (noise).
+  const tokenRe = /^[A-Z0-9]+$/.test(fq) && /\d/.test(fq)
+    ? new RegExp(`(^|[^A-Z0-9])${fq}([^A-Z0-9]|$)`, "i") : null;
   for (const g of GROUPS) {
-    const tc = flat(g.nameTc), en = flat(g.nameEn), stc = flat(g.searchTc), sen = flat(g.searchEn);
+    const tc = flat(g.nameTc), en = flat(g.nameEn);
     let score = -1;
-    if (tc === fq || en === fq) score = 0;
+    if (tokenRe) {
+      if (tokenRe.test(g.nameTc) || tokenRe.test(g.nameEn)) score = 2;
+      else if (g.members.some((m) => tokenRe.test(STOPS[m].nameTc) || tokenRe.test(STOPS[m].nameEn))) score = 3;
+    }
+    else if (tc === fq || en === fq) score = 0;
     else if (tc.startsWith(fq) || en.startsWith(fq)) score = 1;
     else if (tc.includes(fq) || en.includes(fq)) score = 2;
-    else if (stc.includes(fq) || sen.includes(fq)) score = 3;
+    // v3.7 (defect 9): alias match inside ONE member name only —
+    // flattening the joined aliases let "1A" match across a boundary
+    // ("...TERMINAL 1" + "ARRIVAL..."), surfacing 一號客運大樓.
+    else if (g.members.some((m) => flat(STOPS[m].nameTc).includes(fq) || flat(STOPS[m].nameEn).includes(fq))) score = 3;
     if (score >= 0) scored.push([score, g]);
   }
   if (!scored.length && fq.length >= 2) {
@@ -3245,7 +3258,9 @@ async function renderRouteDetail(routeIdx, highlightSeq, backLabel) {
     if (zone) zone.innerHTML = trafficHtml(alerts);
   }).catch(() => {});
   refreshTimer = setInterval(() => { if (view.name === "route" && view.routeIdx === routeIdx) loadRouteEtas(r, highlightSeq, true); }, 45000);
-  if (highlightSeq) setTimeout(() => document.getElementById(`route-stop-${highlightSeq}`)?.scrollIntoView({ block: "center" }), 60);
+  // v3.7 (defect 1): favourite stop stays outlined, view lands at
+  // top (render() scrolls to 0) — no auto-scroll to a terminus
+  // favourite leaving the route header off-screen.
 }
 function drawStopList(r, etaResult, highlightSeq, notices) {
   const list = document.getElementById("stoplist");
@@ -3264,6 +3279,7 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
     const [ri, sq] = b.dataset.alight.split("|").map(Number);
     const rr = ROUTES[ri]; const st = STOPS[rr.stopIdxs[sq - 1]];
     saveAlightSetting({ routeIdx: ri, route: rr.route, co: rr.co, destTc: rr.destTc, alightSeq: sq, alightNameTc: st.nameTc, savedAt: Date.now() });
+    alightJustSet = true;
     alightRouteIdx = ri; alightSeqSel = sq;
     setTab("remind");
   }));
@@ -3292,7 +3308,7 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
     // Fixed reading order (Crystal, 2026-12-13): 1. Chinese name,
     // 2. English name, 3. fare — fare always on its own line below.
     return `<li class="card" id="route-stop-${seq}" ${highlightSeq === seq ? 'style="outline:2px solid var(--accent)"' : ""}>
-      <div class="stopflex">${alightOnly ? "" : favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
+      <div class="stopflex">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
         <button class="tapblock" data-stopgroup="${g ? g.idx : ""}" aria-label="查看車站 ${esc(s.nameTc)} 的即時班次">
           <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
           <span class="enname pad-count" style="display:block">${esc(s.nameEn)}</span>
@@ -3893,7 +3909,14 @@ function drawBoard(g, rows) {
   const match = (row) => {
     if (!q) return { via: null };
     const r = row.r;
-    if (r.route.toUpperCase().includes(q.toUpperCase()) || flat(r.destTc).includes(fq) || flat(r.destEn).includes(fq)
+    // v3.7 (defect 5): a route-number-like query (88X, 43, N41)
+    // matches by route PREFIX only — typing 88X at 沙田站 must list
+    // 88X only, never 89X/86K/798 via destination/via substring.
+    const qUp = q.toUpperCase().replace(/\s+/g, "");
+    if (/^[A-Z]*\d[A-Z0-9]*$/.test(qUp) || /^[A-Z]$/.test(qUp)) {
+      return r.route.toUpperCase().startsWith(qUp) ? { via: null } : null;
+    }
+    if (flat(r.destTc).includes(fq) || flat(r.destEn).includes(fq)
       || r.cos.some((c) => (CO_LABEL[c] || "").includes(q) || c.toLowerCase() === q.toLowerCase())) return { via: null };
     const via = viaOf(row);
     return via ? { via } : null;
@@ -5310,6 +5333,7 @@ function bindPlanCards() {
 // current/next big, setting restored on reopen, tap resume GPS ----
 const ALIGHT_KEY = "hkbus-alight-v1";
 let alightRouteIdx = null, alightSeqSel = null, alightTracking = false, alightProgressSeq = null, alightQuery = "";
+let alightJustSet = false; // v3.7 defect 7: 已設定 vs 已還原上次設定
 function loadAlightSetting() {
   try { const v = JSON.parse(localStorage.getItem(ALIGHT_KEY) || "null"); return v && typeof v.routeIdx === "number" ? v : null; } catch { return null; }
 }
@@ -5325,7 +5349,7 @@ function renderAlight() {
   $app.innerHTML = `
     <h2>落車提醒</h2>
     <p class="dim small" style="line-height:1.65">上車後揀路線同落車站，畫面會大字顯示而家／下一站，接近落車站時畫面閃爍警告（只畫面，冇聲）。請保持 app 開住、畫面亮住；閂咗再開，設定會還原，撳「繼續提醒」再開 GPS。位置只喺你部手機用。</p>
-    ${setting ? `<div class="card" style="border:2px solid var(--accent)"><p class="bold" style="margin:0">已還原上次設定</p>
+    ${setting ? `<div class="card" style="border:2px solid var(--accent)"><p class="bold" style="margin:0">${alightJustSet ? "已設定落車提醒" : "已還原上次設定"}</p>
       <p>${esc(setting.route)} 往${esc(setting.destTc)} · 喺「${esc(setting.alightNameTc)}」落車</p>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         <button class="btn" id="alightresume" aria-label="繼續提醒（重新開啟 GPS）" style="justify-content:center">▶ 繼續提醒</button>
@@ -5348,7 +5372,7 @@ function renderAlight() {
   $app.querySelectorAll("[data-alightstop]").forEach((b) => b.addEventListener("click", () => { alightSeqSel = +b.dataset.alightstop; renderAlight(); }));
   document.getElementById("alightresume")?.addEventListener("click", () => {
     alightRouteIdx = setting.routeIdx; alightSeqSel = setting.alightSeq; alightTracking = true; alightProgressSeq = null;
-    startLocWatch(); renderAlight();
+    startLocWatch(); window.scrollTo(0, 0); renderAlight();
   });
   document.getElementById("alightclear")?.addEventListener("click", () => {
     saveAlightSetting(null); alightRouteIdx = null; alightSeqSel = null; alightTracking = false; renderAlight();
@@ -5356,7 +5380,8 @@ function renderAlight() {
   document.getElementById("alightstart")?.addEventListener("click", () => {
     if (!r || !alightSeqSel) return;
     saveAlightSetting({ routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, alightSeq: alightSeqSel, alightNameTc: STOPS[r.stopIdxs[alightSeqSel - 1]].nameTc, savedAt: Date.now() });
-    alightTracking = true; alightProgressSeq = null; startLocWatch();
+    alightJustSet = true;
+    alightTracking = true; alightProgressSeq = null; startLocWatch(); window.scrollTo(0, 0);
     try { navigator.wakeLock?.request("screen").catch(() => {}); } catch {}
     renderAlight();
   });
@@ -5369,6 +5394,28 @@ function bindAlightRouteButtons() {
 function renderAlightTracking(r) {
   const stops = r.stopIdxs.map((si, i) => ({ seq: i + 1, ...STOPS[si] }));
   const alight = stops[alightSeqSel - 1];
+  // v3.7 (defect 3): no GPS fix = 位置不明 — never assert the origin
+  // as current, never count remaining stops, never warn/flash.
+  if (!userLoc || locStatus !== "ok") {
+    $app.innerHTML = `<div style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:40px 20px calc(24px + env(safe-area-inset-bottom));background:var(--bg)" role="alert" aria-live="polite">
+    <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
+    <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
+    <div class="card" style="text-align:center;padding:22px">
+      <p class="dim small bold" style="margin:0">位置</p>
+      <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0">位置不明</p>
+      <p class="bold" style="color:var(--warn-text)">未取得 GPS，唔會觸發提醒</p>
+      ${locStatus === "denied" ? `<p class="dim small">未有開啟定位。請喺瀏覽器／電話設定允許定位，取得位置後會自動顯示而家／下一站。</p>` : ""}
+      ${locStatus === "unavailable" ? `<p class="dim small">此裝置未能提供定位。</p>` : ""}
+      ${locStatus === "locating" || locStatus === "idle" ? `<p class="dim small" role="status">正在取得 GPS 位置…</p>` : ""}
+      <p class="dim small bold" style="margin:18px 0 0">目的地</p>
+      <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(alight.nameTc)}</p>
+    </div>
+    <button id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>
+  </div>`;
+    document.getElementById("alightstop")?.addEventListener("click", () => { alightTracking = false; locListeners.delete(alightLocTick); window.scrollTo(0, 0); renderAlight(); });
+    locListeners.add(alightLocTick); // Set: registered once, never duplicated
+    return;
+  }
   if (userLoc) {
     let best = null;
     for (const st of stops) { const d = haversineM(userLoc.lat, userLoc.lng, st.lat, st.lng); if (!best || d < best.d) best = { seq: st.seq, d }; }
@@ -5382,7 +5429,11 @@ function renderAlightTracking(r) {
   const arrived = remaining === 0 && (dist == null || dist <= 120);
   const warn = !arrived && (remaining <= 2 || (dist != null && dist <= 400));
   const urgent = !arrived && (remaining <= 1 || (dist != null && dist <= 200));
-  $app.innerHTML = `<div class="${urgent || arrived ? "alight-flash" : ""}" style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:40px 20px calc(24px + env(safe-area-inset-bottom));background:${urgent || arrived ? "" : "var(--bg)"}" role="alert" aria-live="polite">
+  // v3.7 (defect 2): flash is a pointer-events-none layer behind
+  // the content — it can never swallow taps/clicks. The GPS tick
+  // listener is a Set member (registered once); re-adding per
+  // render previously stacked re-renders that ate mouse clicks.
+  $app.innerHTML = `<div style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:40px 20px calc(24px + env(safe-area-inset-bottom));background:var(--bg)" role="alert" aria-live="polite">${urgent || arrived ? `<div aria-hidden="true" class="alight-flash" style="position:fixed;inset:0;z-index:-1;pointer-events:none"></div>` : ""}
     <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
     <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
     ${locStatus === "denied" ? `<p class="card bold">未有開啟定位，追蹤唔到位置。請允許定位後再撳開始。</p>` : ""}
@@ -5400,7 +5451,7 @@ function renderAlightTracking(r) {
     <div>${stops.filter((st) => st.seq <= alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("")}</div>
     <button id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>
   </div>`;
-  document.getElementById("alightstop")?.addEventListener("click", () => { alightTracking = false; renderAlight(); });
+  document.getElementById("alightstop")?.addEventListener("click", () => { alightTracking = false; locListeners.delete(alightLocTick); window.scrollTo(0, 0); renderAlight(); });
   locListeners.add(alightLocTick);
 }
 function alightLocTick() {
@@ -5408,12 +5459,27 @@ function alightLocTick() {
   renderAlight();
 }
 // District rain (v3.6 planner weather cards)
+// v3.7 (defect 4): multiple anchors per district (see space) —
+// single centroid put 尖沙咀碼頭 in 灣仔區.
 const HK_DISTRICT_CENTROIDS = [
-  ["中西區",22.281,114.155],["灣仔區",22.277,114.173],["東區",22.284,114.225],["南區",22.247,114.158],
-  ["油尖旺區",22.322,114.170],["深水埗區",22.331,114.162],["九龍城區",22.328,114.191],["黃大仙區",22.342,114.193],
-  ["觀塘區",22.313,114.226],["荃灣區",22.371,114.114],["屯門區",22.391,113.977],["元朗區",22.444,114.022],
-  ["北區",22.494,114.138],["大埔區",22.449,114.165],["西貢區",22.382,114.270],["沙田區",22.387,114.195],
-  ["葵青區",22.357,114.129],["離島區",22.257,113.945],
+  ["中西區",22.281,114.155],["中西區",22.286,114.142],
+  ["灣仔區",22.277,114.173],["灣仔區",22.28,114.185],
+  ["東區",22.29,114.2],["東區",22.279,114.229],["東區",22.265,114.237],
+  ["南區",22.247,114.155],["南區",22.218,114.212],["南區",22.26,114.13],
+  ["油尖旺區",22.297,114.172],["油尖旺區",22.313,114.171],["油尖旺區",22.319,114.169],
+  ["深水埗區",22.331,114.162],["深水埗區",22.337,114.148],
+  ["九龍城區",22.303,114.182],["九龍城區",22.328,114.191],["九龍城區",22.337,114.176],
+  ["黃大仙區",22.342,114.193],["黃大仙區",22.35,114.2],
+  ["觀塘區",22.313,114.226],["觀塘區",22.323,114.208],["觀塘區",22.297,114.237],
+  ["荃灣區",22.371,114.114],["荃灣區",22.362,114.1],
+  ["屯門區",22.391,113.977],["屯門區",22.405,113.965],
+  ["元朗區",22.444,114.022],["元朗區",22.46,114.0],
+  ["北區",22.501,114.128],["北區",22.492,114.139],
+  ["大埔區",22.449,114.165],
+  ["西貢區",22.382,114.27],["西貢區",22.315,114.263],
+  ["沙田區",22.387,114.195],["沙田區",22.425,114.231],
+  ["葵青區",22.357,114.13],["葵青區",22.35,114.1],
+  ["離島區",22.289,113.942],["離島區",22.264,113.994],["離島區",22.208,114.028],["離島區",22.255,113.862],
 ];
 function districtRainAt(lat, lng) {
   const districts = weatherCache?.data?.districts;
@@ -5470,7 +5536,7 @@ function renderAbout() {
       "落車提醒靠 GPS，隧道／室內可能唔準，請同時睇車上顯示；鎖屏／背景唔會追蹤。",
       "影相搵站喺電話運行，相片唔會離開部電話；空間版本用 AI 讀相，準確度較高。",
       `空間同網站用同一個版本號碼（${APP_VERSION_LABEL}）；唔同即係其中一個未更新。`,
-      "v3.6：修復載入後撳唔到、被比下去嘅規劃方案、舊規劃結果、車站重複版本、過時班次、時間顯示（香港時間）、浮動掣重疊、弱搜尋結果；星星搬到左上角；同名車站唔再兜圈規劃；說明簡化；新增落車提醒同規劃沿途天氣。",
+      "v3.7：開新頁自動去頂；落車警告唔遮點擊、無 GPS 顯示位置不明唔觸發提醒；規劃天氣地區修正（尖沙咀碼頭屬油尖旺區）；車站篩選路線只顯示符合編號；浮動掣唔再遮內容；新設定唔再誤寫還原；行程規劃切換分頁保留起訖同結果；路線搜尋唔再夾雜無關車站；終點站可撳星移除常用。",
     ]],
   ];
   $app.innerHTML = `
@@ -5533,7 +5599,10 @@ function isEditableTarget(el) {
 function syncBackTop() {
   const btn = document.getElementById("backtop");
   if (!btn) return;
-  btn.style.display = window.scrollY > 600 && !keyboardOpen && !document.querySelector(".comparebar") && !document.getElementById("plan-compare") ? "block" : "none"; // v3.5: not over the compare table either
+  // v3.7 (defect 6): also hide near page bottom so it never covers
+  // the footer 更新資料 link / last ETA lines.
+  const nearBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 240;
+  btn.style.display = window.scrollY > 600 && !nearBottom && !keyboardOpen && !document.querySelector(".comparebar") && !document.getElementById("plan-compare") ? "block" : "none"; // v3.5: not over the compare table either
 }
 if (backTopBtn) {
   window.addEventListener("scroll", syncBackTop, { passive: true });
