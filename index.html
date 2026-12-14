@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <meta http-equiv="Cache-Control" content="no-cache">
-<meta name="hkbus-version" content="v3.3">
+<meta name="hkbus-version" content="v3.4">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
@@ -35,6 +35,17 @@ h2{font-size:19px;margin:24px 0 12px}
 .card{background:var(--surface);border-radius:12px;padding:14px 16px;margin:12px 0;position:relative}
 .dim{color:var(--dim)} .small{font-size:13px} .accent{color:var(--accent)} .bold{font-weight:700}
 .searchrow{display:flex;gap:10px;margin:14px 0}
+/* v3.4: sticky search bar (search + nearby + photo) pinned to the top
+   while scrolling; compact favourites below, hidden while searching */
+.stickysearch{position:sticky;top:0;z-index:1200;background:var(--bg);margin:0 -18px;padding:8px 18px 10px;border-bottom:1px solid var(--border)}
+.stickysearch .searchrow{margin:0}
+.iconbtn{flex:none;width:48px;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:12px;line-height:1}
+.iconbtn .ic{font-size:18px;line-height:1}
+.iconbtn .lb{font-size:10px;font-weight:700}
+.iconbtn.on{border-color:var(--accent);color:var(--accent)}
+.favcard{padding:8px 12px;margin:8px 0}
+#plan-compare{scroll-margin-top:12px}
+#nearbyzone,#photozone{scroll-margin-top:76px}
 .searchwrap{position:relative;flex:1;min-width:0}
 .searchrow input{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px 52px 12px 12px;font-size:16px;min-height:48px}
 .clearbtn{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:44px;height:44px;font-size:18px;color:var(--dim);border-radius:10px}
@@ -184,7 +195,7 @@ const DATA = {"builtAt":"2026-12-12T07:53:58.042Z","fareSnapshotDate":"2026-12-0
 // the two is out of date. Shown in the footer of every view (with
 // 資料最後更新） and in 說明； every release message and regression test
 // report states it for both versions.
-const APP_VERSION = "v3.3";
+const APP_VERSION = "v3.4";
 const APP_VERSION_DATE = "2026-12-14";
 const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 const $app = document.getElementById("app");
@@ -586,7 +597,7 @@ ROUTES.forEach((r) => {
 const PLACES = DATA.places;
 
 // ---- helpers ----
-const fold = (s) => String(s || "").replace(/巿/g, "市").replace(/滙/g, "匯").replace(/栢/g, "柏").replace(/綫/g, "線").replace(/衞/g, "衛");
+const fold = (s) => String(s || "").replace(/巿/g, "市").replace(/滙/g, "匯").replace(/栢/g, "柏").replace(/綫/g, "線").replace(/衞/g, "衛").replace(/恒/g, "恆"); // v3.4: 恒安/恆安 terminus variant
 const flat = (s) => fold(s).replace(/[\s·,，、()（）\-]/g, "").toUpperCase();
 function cleanName(s) {
   return String(s || "").replace(/\s*\/?\s*<br\s*\/?>\s*/gi, " - ").replace(/<[^>]+>/g, "")
@@ -2961,19 +2972,26 @@ function updateRouteResults() {
   bindGroupCards(zone, "返回");
 }
 let nearbyOpen = false;
+// v3.4: keep the sticky bar's 📍/📷 buttons in sync with panel state.
+function syncSearchBarButtons() {
+  const nb = document.getElementById("nearbybtn");
+  if (nb) { nb.classList.toggle("on", nearbyOpen); nb.setAttribute("aria-expanded", String(nearbyOpen)); }
+  const pb = document.getElementById("photobtn");
+  if (pb) { pb.classList.toggle("on", photoState.open); pb.setAttribute("aria-expanded", String(photoState.open)); }
+}
 function favouritesHtml() {
   const favs = loadFavourites();
-  if (!favs.length) return `<h2>★ 我的常用 <span class="dim small">（0/${FAV_MAX}）</span></h2><p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（最多 ${FAV_MAX} 個），之後喺度一眼睇下 3 班車。</p>`;
-  return `<h2>★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>` + favs.map((f, i) => {
+  if (!favs.length) return `<h2 style="font-size:16px;margin:14px 0 6px">★ 我的常用 <span class="dim small">（0/${FAV_MAX}）</span></h2><p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（最多 ${FAV_MAX} 個），之後喺度一眼睇下 3 班車。</p>`;
+  return `<h2 style="font-size:16px;margin:14px 0 6px">★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>` + favs.map((f, i) => {
     // v2.8: direction summary derived live from the group (same
     // 往…方向 line as same-name search cards); stored dirTc is only
     // the fallback if the group no longer resolves.
     const dir = f.kind === "stop" ? (((resolveFavStop(f)) ? groupRoutesText(resolveFavStop(f)) : "") || f.dirTc || "") : "";
     const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
     const main = f.kind === "stop"
-      ? `<span class="kindbadge">車站</span><span class="stopname">${esc(f.nameTc)}</span><span class="enname" style="display:block">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim small" style="display:block;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
-      : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:19px">${esc(f.route)}</span> <span class="bold">往${esc(f.destTc)}</span>${coChips([f.co])}<span class="dim small" style="display:block">喺 ${esc(f.stopNameTc)} 上車</span>`;
-    return `<div class="card"><div class="favrow"><button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim small" id="favlive-${i}" style="display:block">載入下 3 班車…</span></button>${favStarHtml(starFav)}</div></div>`;
+      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span><span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
+      : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
+    return `<div class="card favcard"><div class="favrow"><button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${i}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button>${favStarHtml(starFav)}</div></div>`;
   }).join("");
 }
 async function loadFavouriteLive() {
@@ -3013,6 +3031,10 @@ async function loadFavouriteLive() {
 }
 function nearbyHtml() {
   if (!nearbyOpen) return "";
+  const head = `<h2 style="font-size:16px;margin:14px 0 6px">📍 附近車站</h2>`;
+  return head + nearbyBodyHtml();
+}
+function nearbyBodyHtml() {
   if (locStatus === "locating" || locStatus === "idle") return `<p class="dim" role="status">正在取得你的位置…</p>`;
   if (locStatus === "denied") return `<p class="dim" role="status">未有開啟定位，未能顯示附近車站。請喺瀏覽器／電話設定允許定位後再試；你亦可以用上面搜尋框打站名或地點。</p>`;
   if (locStatus === "unavailable" || !userLoc) return `<p class="dim" role="status">此裝置未能提供定位，未能顯示附近車站；你可以用上面搜尋框打站名或地點。</p>`;
@@ -3027,12 +3049,10 @@ function renderSearch(keepScroll) {
     <h1>香港巴士路線及到站時間</h1>
     <p class="sub">涵蓋九巴、龍運、城巴及嶼巴路線 · 即時班次來自運輸署及營辦商公開數據，開啟頁面後直接向官方數據源查詢。</p>
     <div id="weatherzone">${weatherHtml}</div>${peakNowBanner()}
-    <div id="favzone">${favouritesHtml()}</div>
-    <h2>搜尋路線、車站或地點</h2>
-    <div class="searchrow">${searchFieldHtml("rq", "路線編號、車站或地點（如 1A、尖沙咀碼頭、時代廣場）", routeQuery, "搜尋路線、車站或地點")}</div>
-    <button class="btn2" id="nearbybtn" aria-expanded="${nearbyOpen}" aria-label="附近車站" style="width:100%;text-align:left;color:var(--accent);border-color:var(--accent)">📍 附近車站 — 按距離列出你附近嘅車站 ${nearbyOpen ? "▴" : "▾"}</button>
+    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("rq", "路線、車站或地點（如 1A、尖沙咀）", routeQuery, "搜尋路線、車站或地點")}<button type="button" class="iconbtn${nearbyOpen ? " on" : ""}" id="nearbybtn" aria-expanded="${nearbyOpen}" aria-label="附近車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button><button type="button" class="iconbtn${photoState.open ? " on" : ""}" id="photobtn" aria-expanded="${photoState.open}" aria-label="影相搵站"><span class="ic" aria-hidden="true">📷</span><span class="lb" aria-hidden="true">影相</span></button></div></div>
     <div id="nearbyzone">${nearbyHtml()}</div>
     <div id="photozone"></div>
+    <div id="favzone" style="${routeQuery.trim() ? "display:none" : ""}">${favouritesHtml()}</div>
     <div id="rresults"></div>
     ${routeQuery.trim() ? "" : `<p class="dim">涵蓋九巴、龍運、城巴及嶼巴。輸入路線編號、車站或地點名稱，結果會標明「路線」定「車站 / 地點」；點選路線睇沿途各站即時班次，點選車站睇嗰站所有路線。</p>`}
     ${footerHtml()}`;
@@ -3063,10 +3083,33 @@ function renderSearch(keepScroll) {
       locListeners.add(onLoc);
     }
     renderSearch(true);
+    if (nearbyOpen) document.getElementById("nearbyzone")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  document.getElementById("photobtn").addEventListener("click", () => {
+    photoState.open = !photoState.open;
+    if (photoState.open) startLocWatch(); // location in parallel, stays on phone
+    renderPhotoSearch(document.getElementById("photozone"));
+    syncSearchBarButtons();
+    if (photoState.open) document.getElementById("photozone")?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   bindGroupCards(document.getElementById("nearbyzone"), "返回搜尋");
   bindLiveSearch(document.getElementById("rq"), (value) => {
     routeQuery = value; routeLimit = 30; routeStopLimit = 15;
+    // v3.4: typing hides 我的常用 and closes 附近/影相 panels so
+    // results sit directly under the sticky bar; clearing brings
+    // the favourites back. The input itself is never re-created.
+    const favzone = document.getElementById("favzone");
+    if (favzone) favzone.style.display = value.trim() ? "none" : "";
+    if (value.trim() && nearbyOpen) {
+      nearbyOpen = false;
+      const zone = document.getElementById("nearbyzone");
+      if (zone) zone.innerHTML = "";
+    }
+    if (value.trim() && photoState.open) {
+      photoState.open = false;
+      renderPhotoSearch(document.getElementById("photozone"));
+    }
+    syncSearchBarButtons();
     updateRouteResults();
   });
   updateRouteResults();
@@ -3322,18 +3365,20 @@ function renderNearby(groupIdx) {
 let photoState = { open: false };
 function renderPhotoSearch(zone) {
   if (!zone) return;
+  // v3.4: panel only — the 📷 toggle is in the sticky search bar.
+  if (!photoState.open) { zone.innerHTML = ""; return; }
   zone.innerHTML = `<div class="card">
-    <button class="tapblock bold" id="phototoggle" aria-expanded="${photoState.open}">📷 影相搵站 ${photoState.open ? "▴" : "▾"}</button>
-    ${photoState.open ? `<div id="photobody">
-      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌，自動搵出車站。影清楚站名同路線編號，避免反光。</p>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="font-size:16px;margin:0">📷 影相搵站</h2><button type="button" class="accent bold" id="photoclose" aria-label="收起影相搵站">收起 ▴</button></div>
+    <div id="photobody">
+      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌，即刻睇呢站班次。影清楚站名同路線編號，避免反光。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <div id="photoresult"></div>
-    </div>` : ""}
+    </div>
   </div>`;
-  document.getElementById("phototoggle").addEventListener("click", () => {
-    photoState.open = !photoState.open;
-    if (photoState.open) startLocWatch(); // location in parallel, stays on phone
+  document.getElementById("photoclose").addEventListener("click", () => {
+    photoState.open = false;
     renderPhotoSearch(zone);
+    syncSearchBarButtons();
   });
   const fileInput = document.getElementById("photofile");
   if (fileInput) fileInput.addEventListener("change", () => handlePhoto(fileInput.files?.[0]));
@@ -4988,22 +5033,22 @@ function planCompareRisks(opt, label, fare) {
   const busLegs = opt.legs.filter((l) => l.kind === "bus");
   busLegs.forEach((l, i) => {
     if (!l.isLast) return;
-    if (opt.transfers === 0) risks.push(`${label}係直達尾班車（${l.r.route} ${clockOf(l.dep.toISOString())} 開出），錯過就冇車，要預早到站。`);
-    else if (i === 0) risks.push(`${label}第一程已經係尾班車（${l.r.route}），之後仲要轉乘，風險較高。`);
-    else risks.push(`${label}轉乘嗰程係尾班車（${l.r.route} ${clockOf(l.dep.toISOString())} 開出），前面嗰程一遲就接唔到，之後冇車。`);
+    if (opt.transfers === 0) risks.push(`${label} 係直達尾班車（${l.r.route} ${clockOf(l.dep.toISOString())} 開出），錯過就冇車，要預早到站。`);
+    else if (i === 0) risks.push(`${label} 第一程已經係尾班車（${l.r.route}），之後仲要轉乘，風險較高。`);
+    else risks.push(`${label} 轉乘嗰程係尾班車（${l.r.route} ${clockOf(l.dep.toISOString())} 開出），前面嗰程一遲就接唔到，之後冇車。`);
   });
   const tight = transferBuffers(opt).find((b) => b != null && b < 3);
-  if (tight != null) risks.push(`${label}轉車緩衝只得約 ${tight} 分鐘，時間緊迫，前面一遲就可能接唔到下一程。`);
+  if (tight != null) risks.push(`${label} 轉車緩衝只得約 ${tight} 分鐘，時間緊迫，前面一遲就可能接唔到下一程。`);
   const walkM = opt.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
-  if (!opt.walkOnly && walkM >= 400) risks.push(`${label}要步行約 ${walkM} 米，落雨或攞住重嘢會幾辛苦。`);
-  if (opt.rainWalk) risks.push(`${label}落雨要步行${opt.walkOnly ? "全程" : "轉乘"}，會淋雨。`);
-  if (!opt.walkOnly && fare == null) risks.push(`${label}車費不詳，實際收費要上車先知。`);
-  else if (busLegs.some((l) => l.fareKind === "cap")) risks.push(`${label}車費只係上限估算（≤），實際可能較平。`);
-  if (opt.noticeWarnings.some((w) => w.kind === "suspended")) risks.push(`${label}有上／落車站暫停使用，要改用其他車站。`);
-  else if (opt.noticeWarnings.length) risks.push(`${label}沿途有車站通告（遷移／改道），出發前睇清楚。`);
-  if (opt.trafficAlerts.length) risks.push(`${label}沿途有交通消息，可能延誤。`);
-  if (opt.late) risks.push(`${label}未能喺指定時間前到達。`);
-  if (!opt.walkOnly && opt.basis === "scheduled") risks.push(`${label}班次係時間表預估，唔係即時班次，實際可能有出入。`);
+  if (!opt.walkOnly && walkM >= 400) risks.push(`${label} 要步行約 ${walkM} 米，落雨或攞住重嘢會幾辛苦。`);
+  if (opt.rainWalk) risks.push(`${label} 落雨要步行${opt.walkOnly ? "全程" : "轉乘"}，會淋雨。`);
+  if (!opt.walkOnly && fare == null) risks.push(`${label} 車費不詳，實際收費要上車先知。`);
+  else if (busLegs.some((l) => l.fareKind === "cap")) risks.push(`${label} 車費只係上限估算（≤），實際可能較平。`);
+  if (opt.noticeWarnings.some((w) => w.kind === "suspended")) risks.push(`${label} 有上／落車站暫停使用，要改用其他車站。`);
+  else if (opt.noticeWarnings.length) risks.push(`${label} 沿途有車站通告（遷移／改道），出發前睇清楚。`);
+  if (opt.trafficAlerts.length) risks.push(`${label} 沿途有交通消息，可能延誤。`);
+  if (opt.late) risks.push(`${label} 未能喺指定時間前到達。`);
+  if (!opt.walkOnly && opt.basis === "scheduled") risks.push(`${label} 班次係時間表預估，唔係即時班次，實際可能有出入。`);
   return risks;
 }
 function planCompareHtml(shown) {
@@ -5036,15 +5081,15 @@ function planCompareHtml(shown) {
       const busLabel = a.walkOnly ? labelB : labelA;
       const walkM = walkOf(a.walkOnly ? a : b);
       verdict = planResult.raining
-        ? `${head}而家落雨，建議${busLabel}搭車，唔使淋雨行 ${walkM} 米。`
-        : `${head}${walkLabel}步行免費、唔使等車，時間又穩陣；建議${walkLabel}，唔想行先揀${busLabel}。`;
+        ? `${head}而家落雨，建議${busLabel} 搭車，唔使淋雨行 ${walkM} 米。`
+        : `${head}${walkLabel} 步行免費、唔使等車，時間又穩陣；建議${walkLabel}，唔想行先揀${busLabel}。`;
     } else if (a.transfers !== b.transfers) {
       const directLabel = a.transfers < b.transfers ? labelA : labelB;
       const otherLabel = a.transfers < b.transfers ? labelB : labelA;
-      verdict = `${head}${directLabel}${(a.transfers < b.transfers ? a : b).transfers === 0 ? "直達唔使轉車" : "轉乘較少"}，穩陣啲；建議${directLabel}，除非${otherLabel}車費平好多。`;
+      verdict = `${head}${directLabel} ${(a.transfers < b.transfers ? a : b).transfers === 0 ? "直達唔使轉車" : "轉乘較少"}，穩陣啲；建議${directLabel}，除非${otherLabel} 車費平好多。`;
     } else if (fareA != null && fareB != null && fareA !== fareB) {
       const cheapLabel = fareA < fareB ? labelA : labelB;
-      verdict = `${head}${cheapLabel}平啲（${fareTextOf(a, fareA)} 對 ${fareTextOf(b, fareB)}）；建議${cheapLabel}。`;
+      verdict = `${head}${cheapLabel} 平啲（${fareTextOf(a, fareA)} 對 ${fareTextOf(b, fareB)}）；建議${cheapLabel}。`;
     } else verdict = `${head}車費同轉乘都差唔多，揀步行少啲嗰個就得。`;
   } else {
     const fastIsA = a.totalMin < b.totalMin;
@@ -5054,15 +5099,15 @@ function planCompareHtml(shown) {
     const slow = fastIsA ? b : a;
     const saved = Math.abs(a.totalMin - b.totalMin);
     if (severe(fast) && !severe(slow)) {
-      verdict = `${fastLabel}快約 ${saved} 分鐘，但要趕轉乘尾班車，接唔到就冇車；${slowLabel}穩陣啲，建議${slowLabel}，趕時間先搏${fastLabel}。`;
+      verdict = `${fastLabel} 快約 ${saved} 分鐘，但要趕轉乘尾班車，接唔到就冇車；${slowLabel} 穩陣啲，建議${slowLabel}，趕時間先搏${fastLabel}。`;
     } else {
       const fareNote = fareA != null && fareB != null && fareA !== fareB ? `車費 ${fareTextOf(a, fareA)} 對 ${fareTextOf(b, fareB)}。` : "";
-      const transferNote = fast.transfers > slow.transfers ? `不過${fastLabel}要轉乘，${slowLabel}${slow.transfers === 0 ? "直達" : "轉乘較少"}輕鬆啲。` : "";
-      verdict = `${fastLabel}快約 ${saved} 分鐘。${fareNote}${transferNote}趕時間揀${fastLabel}${transferNote ? `，輕鬆揀${slowLabel}` : ""}。`;
+      const transferNote = fast.transfers > slow.transfers ? `不過${fastLabel} 要轉乘，${slowLabel} ${slow.transfers === 0 ? "直達" : "轉乘較少"}，輕鬆啲。` : "";
+      verdict = `${fastLabel} 快約 ${saved} 分鐘。${fareNote}${transferNote}趕時間揀${fastLabel}${transferNote ? `，輕鬆揀${slowLabel}` : ""}。`;
     }
   }
   const stale = planResult.evaluatedAt && Date.now() - planResult.evaluatedAt > 180000;
-  return `<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3 style="margin:0">路線比較</h3><button class="accent bold" id="compareclose" aria-label="關閉比較，返回方案列表">返回方案列表</button></div>
+  return `<div class="card" id="plan-compare"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3 style="margin:0">路線比較</h3><button class="accent bold" id="compareclose" aria-label="關閉比較，返回方案列表">返回方案列表</button></div>
     <p class="dim small">每行較好嗰個標綠色 ✓；總時間相差唔過 2 分鐘當差唔多，唔標邊個贏。點欄位標題查看嗰個方案詳情。</p>
     <table class="compare" aria-label="兩個行程方案比較"><thead><tr><th style="width:26%;color:var(--dim)">比較</th>
     <th><button class="accent bold" data-compareopen="${ia}" aria-label="查看方案 ${ia + 1} 詳情" style="text-decoration:underline">方案 ${ia + 1}（左）</button></th>
@@ -5109,7 +5154,7 @@ function bindPlanCards() {
     renderPlan();
   }));
   document.getElementById("planrefresh")?.addEventListener("click", () => { if (planFrom && planTo) runPlan(); });
-  document.getElementById("comparego")?.addEventListener("click", () => { compareOpen = true; renderPlan(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+  document.getElementById("comparego")?.addEventListener("click", () => { compareOpen = true; renderPlan(); document.getElementById("plan-compare")?.scrollIntoView({ behavior: "smooth", block: "start" }); }); // v3.4: land on 路線比較, not page top
   document.getElementById("compareclear")?.addEventListener("click", () => { compareKeys = []; renderPlan(); });
   document.getElementById("compareclose")?.addEventListener("click", () => { compareOpen = false; renderPlan(); });
   zone.querySelectorAll("[data-compareopen]").forEach((b) => b.addEventListener("click", () => {
@@ -5193,20 +5238,21 @@ function bindPlanCards() {
 function renderAbout() {
   const sections = [
     ["點用", [
-      "搜尋：一個搜尋框搵晒路線、車站同地點，結果標明「路線」定「車站 / 地點」；打路線編號（如 1A、968）、站名或地點即時搜尋，點入路線睇沿途車站同下 2–3 班即時班次，點入車站睇嗰站所有路線（有車嘅排最前，冇服務嘅收埋喺底部）。",
-      "我的常用：喺「搜尋」頁頂，最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下 3 班車（車站常用係嗰站所有路線入面最快嗰 3 班，一行一班），車站常用仲會顯示方向（往…方向 · 共 N 條路線），同名車站唔會撈亂。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。",
+      "搜尋：搜尋框固定喺「搜尋」頁頂（捲動時都唔走），旁邊有 📍 附近車站同 📷 影相搵站掣；一個搜尋框搵晒路線、車站同地點，結果標明「路線」定「車站 / 地點」；打路線編號（如 1A、968）、站名或地點即時搜尋，點入路線睇沿途車站同下 2–3 班即時班次，點入車站睇嗰站所有路線（有車嘅排最前，冇服務嘅收埋喺底部）。",
+      "我的常用：喺「搜尋」頁搜尋框下面（緊湊卡），最多 5 個，可以係一個車站，或者某條路線喺某個站（喺車站班次表或路線沿途車站撳 ☆ 加入）；常用會顯示下 3 班車（車站常用係嗰站所有路線入面最快嗰 3 班，一行一班），車站常用仲會顯示方向（往…方向 · 共 N 條路線），同名車站唔會撈亂。撳 ★ 移除會先彈窗確認，唔怕撳錯。常用只儲喺呢部裝置。打字搜尋時常用會收埋，結果直接喺搜尋框下面顯示；清除搜尋就出返。",
       "打字開咗鍵盤時，底部選單會自動收埋，唔會遮住搜尋建議；收起鍵盤就會出返。撳搜尋框嘅 ✕ 清除會同時收起鍵盤，底部選單即刻出返。",
       "同一方向嘅唔同班次版本（停站略有不同）會合併成一張卡，寫明合併咗幾多個版本同站數，唔會重複顯示。車站班次表入面，喺呢站做終點站嘅方向會另外列明「終點站」，唔會顯示上車班次；幾小時後先開出嘅班次唔會扮即時班次。",
-      "附近車站：喺「搜尋」頁撳「📍 附近車站」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
+      "附近車站：喺「搜尋」頁頂搜尋框旁邊撳「📍 附近」，按距離列出你附近嘅車站同步行時間；位置只喺你部手機用，唔儲存、唔傳送。",
       "v3.0：行程規劃唔會再建議同路線轉車（例如 43X 轉 43X），終點站可以正常上落車，轉車最少預留 2 分鐘緩衝，最快按真正到達時間排序；特別班次合併成一張卡並寫明，終點站只標「終點站」，過時或重複班次唔會再顯示。",
       "v3.1：城巴路線（例如 720）車站清單即時顯示，班次載入有時限、部分載入會標明並自動更新；720 唔再誤標循環線，目的地按實際尾站顯示。85K 等尾站重複嘅路線車費正常顯示，冇分段資料嘅程數以「上限估算 ≤」顯示唔再車費不詳。行程規劃會剔除被其他方案全面比下去同重複嘅方案，搜尋結果過時會警告；嶼巴顯示時間表服務時間；網站有新版時會提示更新。",
       "v3.2：修復路線沿途車站清單空白同撳常用車站冇反應（同一個程式錯誤）；車站清單即時顯示，班次載入失敗會標明唔會無限載入；常用喺資料更新後會自動對返正確車站；網站偵測到新版本會提示更新。",
       "v3.3：我的常用顯示下 3 班車（一行一班）；上車分段車費已知就顯示實價（例如 85 瀝源邨上車 $7.8，唔再 ≤$7.8），只有冇分段資料先用上限估算；行程規劃過時警告同「↻ 重新搜尋」搬到方案卡上面，保留起點目的地；路線比較總時間差唔過 2 分鐘當差唔多，表後加總結同留意（尾班車、轉乘尾班車接唔到就冇車、轉車緊迫、長步行／落雨、車費不詳、班次過時）；路線尾站重複牌只顯示一張終點站卡；網站新版本提示更頻密檢查。",
+      "v3.4：搜尋框連 📍 附近、📷 影相掣固定喺「搜尋」頁頂，捲動常用／結果時都唔走；我的常用改緊湊卡喺搜尋框下面，打字搜尋時收埋、結果直接喺搜尋框下面，清除就出返。行程規劃撳「比較 (2/2)」會直接捲去路線比較總結；總結文字加返空格（方案 1 快約…）。尾站異體字（恒安／恆安）唔再重複顯示兩張終點站卡。",
       "行程規劃：揀好起點同目的地就會自動搜尋，比較最快／最平／最少轉乘，可選現在出發、出發時間或到達時間；交換、改時間或排序會即時再搜尋。「最快」按連等車總時間排，轉車方案快過直達就會排前。撳兩個方案嘅「☐ 比較」，再撳「比較 (2/2)」可以並排比較總時間、車費、轉乘、步行同出發／到達時間，每行較好嗰個會標綠色，總時間相差唔過 2 分鐘當差唔多唔標贏家，表下面有總結同留意事項（尾班車、轉車緊迫、步行、車費不詳等）；轉排序唔會變走已揀嘅方案。結果過時警告同「↻ 重新搜尋」喺方案卡上面，唔使清走起點目的地再打過。",
       "尾班車倒數：確認係尾班車、而且 60 分鐘內到站／開出，先會顯示「⏰ 尾班車倒數：仲有 X 分鐘」；未確認嘅班次唔會亂標。",
       "服務時間：午夜後嘅特別班次會計入前一日服務，寫成「05:30–00:00（特別班次至 01:05）」咁；頭班車／尾班車標籤按真正首尾班次，特別班次開出之後先係尾班車。",
       "轉去另一頁會清走之前嘅搜尋、選擇同結果，重新開始；車費類別選擇同我的常用會保留。",
-      "影相搵站：喺「搜尋」頁影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
+      "影相搵站：喺「搜尋」頁頂搜尋框旁邊撳「📷 影相」，影低站牌，讀出站名、編號同路線俾你揀。文字辨識喺你部電話運行，相片唔會離開部電話；位置只喺你部手機用。同空間版本唯一分別：空間用 AI 視覺模型讀相，準確度較高。",
       "站名同路線編號都可以點按跳過去；地圖圖釘點按睇站名。",
       "右上角可切換淺色／深色模式，選擇會記住；未揀過就跟電話設定。",
       "行程結果會顯示轉車緩衝時間（落車連步行之後，距離下一班車開出仲有幾多分鐘）；少過 3 分鐘會標明「轉車時間緊迫」。",
