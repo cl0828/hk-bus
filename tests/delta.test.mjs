@@ -5,6 +5,7 @@ import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { APP_VERSION } from "../src/constants.js";
+import { bbiBadgeHtml, evaluateJourneyBbi, findBbiRule, getBbiOffersForRoute, setBbiData } from "../src/bbi.js";
 import {
   computeCustomTransfer,
   connectingRoutesAtGroup,
@@ -551,5 +552,96 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     ]);
     assert.equal(w2.best, tightFast);
     assert.equal(r2, "最快");
+  });
+
+  it("v4.5: BBI Transfer Discounts handles all 5 discount types, time windows, stop matching, 3-leg chains, Child/Elderly $2, and real bbi.json", () => {
+    const bbiRaw = JSON.parse(readFileSync(join(ROOT, "bbi.json"), "utf8"));
+    assert.ok(Object.keys(bbiRaw.rules).length > 500, "bbi.json must contain KMB/LWB BBI rules");
+    setBbiData(bbiRaw);
+
+    // 1. Real 43X -> 40X -> 263 commute from user's screenshot: $10.4 + $10.4 + $7.7 = $28.5 -> $18.1 (-$10.4)
+    const r43x = store.ROUTES.find((r) => r.route === "43X" && r.destTc.includes("荃灣"));
+    const r40x = store.ROUTES.find((r) => r.route === "40X" && r.destTc.includes("葵涌"));
+    const r263 = store.ROUTES.find((r) => r.route === "263" && r.destTc.includes("屯門"));
+    assert.ok(r43x && r40x && r263);
+    const t0 = new Date("2026-12-15T13:46:00Z");
+    const res3 = evaluateJourneyBbi(
+      [
+        { r: r43x, fare: 10.4, dep: t0, alightTc: "石門轉車站-新界鄉議局大樓", boardTc: "德信中學" },
+        { r: r40x, fare: 10.4, dep: new Date(t0.getTime() + 15 * 60000), alightTc: "城門隧道轉車站", boardTc: "石門轉車站-新界鄉議局大樓" },
+        { r: r263, fare: 7.7, dep: new Date(t0.getTime() + 44 * 60000), alightTc: "屯門公路轉車站", boardTc: "城門隧道轉車站" },
+      ],
+      "adult",
+    );
+    assert.equal(res3.origTotal, 28.5);
+    assert.equal(res3.totalSaved, 10.4);
+    assert.equal(res3.netTotal, 18.1);
+    assert.ok(bbiBadgeHtml(res3).includes("-$10.4"));
+
+    // 2. Elderly $2/20% scheme: free Leg 2 ($10.4 - $10.4 = $0) -> Elderly pays $0 on Leg 2 (not $2.0)!
+    const res3Eld = evaluateJourneyBbi(
+      [
+        { r: r43x, fare: 10.4, dep: t0, alightTc: "石門轉車站-新界鄉議局大樓", boardTc: "德信中學" },
+        { r: r40x, fare: 10.4, dep: new Date(t0.getTime() + 15 * 60000), alightTc: "城門隧道轉車站", boardTc: "石門轉車站-新界鄉議局大樓" },
+      ],
+      "elderly",
+    );
+    assert.equal(res3Eld.netTotal, 2.1, "Elderly 20% of $10.4 = $2.1 on Leg 1, $0 on free BBI Leg 2");
+
+    // 3. Real 89C -> 89D at 大老山隧道 (-$7.7), AND expired time window (>150 min) yields no discount
+    const r89c = store.ROUTES.find((r) => r.route === "89C" && r.destTc.includes("觀塘"));
+    const r89d = store.ROUTES.find((r) => r.route === "89D" && r.destTc.includes("藍田"));
+    assert.ok(r89c && r89d);
+    const ruleOk = findBbiRule(r89c, r89d, "大老山隧道轉車站", 25, 10.4, 10.4);
+    assert.ok(ruleOk && ruleOk.adult === 7.7);
+    const ruleExpired = findBbiRule(r89c, r89d, "大老山隧道轉車站", 180, 10.4, 10.4);
+    assert.equal(ruleExpired, null, "Transfer exceeding 150 min time limit must not receive BBI discount");
+
+    // 4. Route Detail offers lookup for 89C
+    const offers89c = getBbiOffersForRoute(r89c);
+    assert.ok(offers89c.length >= 10, "89C must surface its BBI offers for Route Detail");
+
+    // 5. Synthetic check for CTB total cap (TF), fixed 2nd leg (FF), free Leg 1 (L1), and joint KMB+CTB note
+    setBbiData({
+      builtAt: "2026-12-15T00:00:00Z",
+      dests: ["", "機場", "銅鑼灣"],
+      stops: ["", "青嶼幹線巴士轉乘站"],
+      rules: {
+        "CTB|A11|1": [["A10", 1, 2, 49.7, 120, 1, 1, 24.9, 24.9]],
+        "CTB|1|2": [["A11", 1, 4, 0, 90, 1, 0]],
+        "KMB|980A|2": [["89D", 2, 0, 0, 150, 1, 0]],
+      },
+    });
+    const mA11 = { co: "CTB", cos: ["CTB"], route: "A11", routeUp: "A11", destTc: "機場" };
+    const mA10 = { co: "CTB", cos: ["CTB"], route: "A10", routeUp: "A10", destTc: "機場" };
+    const tfAdult = evaluateJourneyBbi([
+      { r: mA11, fare: 41.9, dep: t0, alightTc: "青嶼幹線巴士轉乘站" },
+      { r: mA10, fare: 49.7, dep: new Date(t0.getTime() + 40 * 60000), alightTc: "機場" },
+    ], "adult");
+    assert.equal(tfAdult.netTotal, 49.7);
+    const tfChild = evaluateJourneyBbi([
+      { r: mA11, fare: 41.9, dep: t0, alightTc: "青嶼幹線巴士轉乘站" },
+      { r: mA10, fare: 49.7, dep: new Date(t0.getTime() + 40 * 60000), alightTc: "機場" },
+    ], "child");
+    assert.equal(tfChild.netTotal, 24.9, "CTB exact child total fare cap must apply");
+
+    const m1 = { co: "CTB", cos: ["CTB"], route: "1", routeUp: "1", destTc: "銅鑼灣" };
+    const l1Res = evaluateJourneyBbi([
+      { r: m1, fare: 4.8, dep: t0, alightTc: "干諾道中" },
+      { r: mA11, fare: 41.9, dep: new Date(t0.getTime() + 20 * 60000), alightTc: "機場" },
+    ], "adult");
+    assert.equal(l1Res.netTotal, 41.9, "CTB L1 must rebate full Leg 1 fare ($4.8)");
+
+    const mJoint = { co: "KMB", cos: ["KMB", "CTB"], route: "980A", routeUp: "980A", destTc: "銅鑼灣" };
+    const m89d = { co: "KMB", cos: ["KMB"], route: "89D", routeUp: "89D", destTc: "銅鑼灣" };
+    const jointRes = evaluateJourneyBbi([
+      { r: mJoint, fare: 24.4, dep: t0, alightTc: "大老山隧道" },
+      { r: m89d, fare: 10.4, dep: new Date(t0.getTime() + 20 * 60000), alightTc: "銅鑼灣" },
+    ], "adult");
+    assert.equal(jointRes.netTotal, 24.4);
+    assert.equal(jointRes.applied[0].jointNote, "只限乘搭九巴班次");
+
+    // Restore real bbi.json for subsequent tests
+    setBbiData(bbiRaw);
   });
 });

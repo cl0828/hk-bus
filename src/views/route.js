@@ -1,4 +1,5 @@
 import { saveAlightSetting } from "../alight.js";
+import { getBbiOffersForRoute, loadBbi } from "../bbi.js";
 import { PROJECTED_FARE_NOTE } from "../constants.js";
 import { clocksHtml, computeBusMarks, etaStatusHtml, liveRouteEtas } from "../eta.js";
 import {
@@ -125,6 +126,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     ${svcText ? `<div class="dim small">服務時間（總站開出）：${esc(svcText)}</div>` : ""}
     ${changes.length ? `<div class="small" style="margin-top:4px"><span class="bold">分段收費：</span>${esc(changes.join(" · "))}</div>` : ""}
     ${ff ? `<div class="small" style="margin-top:2px"><span class="bold">前段收費：</span>由${esc(r.origTc)}上車，喺${esc(ff.untilTc)}或之前落車 ${fareText(ff.fare, r.route, r.co)}（需落車再拍卡）</div>` : ""}
+    <div id="routebbi"></div>
     <div id="routenotices"></div>
     <div id="routetraffic"></div>
     <div class="chips">
@@ -216,6 +218,54 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
 
   try { drawStopList(r, null, highlightSeq, []); } catch (err) { console.error(err); }
   loadRouteEtas(false);
+  loadBbi().then(() => {
+    if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) return;
+    const offers = getBbiOffersForRoute(r);
+    const zone = document.getElementById("routebbi");
+    if (!zone || !offers.length) return;
+    const uniqueRoutes = new Set(offers.map((o) => o.r2No)).size;
+    let bbiOpen = false;
+    let bbiFilter = "";
+    const renderBbi = () => {
+      const q = bbiFilter.trim().toUpperCase();
+      const filtered = q
+        ? offers.filter((o) => o.r2No.includes(q) || o.r2DestTc.includes(q) || o.stopHint.includes(q))
+        : offers;
+      zone.innerHTML = `<div class="bbi-panel">
+        <button type="button" id="routebbibtn" class="bold small accent" style="width:100%;text-align:left;min-height:36px;display:flex;justify-content:space-between;align-items:center" aria-expanded="${bbiOpen}">
+          <span>🏷️ 轉乘優惠（涵蓋 ${uniqueRoutes} 條路線 · 八達通）</span>
+          <span>${bbiOpen ? "收起 ▴" : "展開 ▾"}</span>
+        </button>
+        ${bbiOpen ? `
+          <input type="search" id="routebbifilter" value="${esc(bbiFilter)}" placeholder="篩選轉乘路線或轉車站（例如 89D、40X）" aria-label="篩選轉乘優惠路線" style="width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
+          <div class="bbi-list">
+            ${filtered.slice(0, 60).map((o) => `<div class="bbi-row">
+              <span class="bold accent">${esc(o.r2No)}</span>
+              ${o.r2DestTc ? `<span>往 ${esc(o.r2DestTc)}</span>` : ""}
+              <span class="tag green" style="margin:0">${esc(o.labelTc)}</span>
+              <span class="dim">${esc(o.stopHint || "任何接駁站")} · 限 ${o.timeMin} 分鐘${o.jointNote ? ` · ${esc(o.jointNote)}` : ""}</span>
+            </div>`).join("") || `<p class="dim small" style="margin:6px 0">搵唔到符合「${esc(bbiFilter)}」嘅轉乘優惠。</p>`}
+            ${filtered.length > 60 ? `<p class="dim small" style="margin:6px 0">尚有 ${filtered.length - 60} 項優惠，請輸入路線編號篩選。</p>` : ""}
+          </div>
+        ` : ""}
+      </div>`;
+      document.getElementById("routebbibtn")?.addEventListener("click", () => {
+        bbiOpen = !bbiOpen;
+        renderBbi();
+      });
+      const inp = document.getElementById("routebbifilter");
+      if (inp) {
+        inp.addEventListener("input", (e) => {
+          bbiFilter = e.target.value;
+          const pos = e.target.selectionStart;
+          renderBbi();
+          const nextInp = document.getElementById("routebbifilter");
+          if (nextInp) { nextInp.focus(); try { nextInp.setSelectionRange(pos, pos); } catch { /* ignore */ } }
+        });
+      }
+    };
+    renderBbi();
+  });
   loadNotices().then(() => {
     if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) return;
     const notices = noticesForRoute(r);

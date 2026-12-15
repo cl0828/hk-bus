@@ -1,0 +1,45 @@
+name: Update BBI transfer discounts
+
+# Weekly Sunday 03:41 Hong Kong time (Saturday 19:41 UTC) + manual trigger.
+# Compiles official KMB / LWB & Citybus Bus-to-Bus Interchange (BBI) rules
+# into compact bbi.json; lazy-loaded by browsers on Planner / Route Detail.
+on:
+  schedule:
+    - cron: "41 19 * * 6"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-bbi-data
+  cancel-in-progress: false
+
+jobs:
+  update-bbi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build bbi.json from KMB/LWB & Citybus BBI feeds
+        run: node scripts/build-bbi.mjs
+      - name: Commit bbi.json if changed
+        run: |
+          if git diff --quiet -- bbi.json && git ls-files --error-unmatch bbi.json >/dev/null 2>&1; then
+            echo "bbi.json unchanged; nothing to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add bbi.json
+          git commit -m "Update BBI discounts ($(TZ=Asia/Hong_Kong date '+%Y-%m-%d %H:%M HKT'))"
+          for i in 1 2 3; do
+            git pull --rebase origin main && git push && exit 0
+            sleep 5
+          done
+          exit 1

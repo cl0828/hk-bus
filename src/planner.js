@@ -1,5 +1,6 @@
+import { loadBbi, netFareOfPlanOption } from "./bbi.js";
 import { liveEtasAtStop } from "./eta.js";
-import { convertedTotalOf, legFare } from "./fares.js";
+import { legFare } from "./fares.js";
 import { loadNotices, noticesForRoute } from "./notices.js";
 import { estimatedWalk, resolveWalkRoute } from "./routing.js";
 import { annotateFirstLast, isPeakAt } from "./services.js";
@@ -710,6 +711,7 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
     fetchWeather().catch(() => null),
     nearTerm ? fetchTrafficNews().catch(() => []) : Promise.resolve([]),
     loadNotices(),
+    loadBbi(),
   ]);
   const raining = nearTerm && (weather?.raining ?? false);
   const ctx = { now, mode: planMode, traffic: nearTerm ? traffic : [] };
@@ -902,8 +904,9 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
     const walkMOf = (o) => o.legs.reduce((sum, l) => sum + (l.kind === "walk" ? (l.distM || 0) : 0), 0);
     const sigOf = (o) =>
       o.walkOnly ? "WALK" : o.legs.filter((l) => l.kind === "bus").map((l) => `${l.r.route}:${l.boardTc}>${l.alightTc}`).join("+");
+    const netOf = (o) => netFareOfPlanOption(o) ?? o.totalFare ?? Infinity;
     const deduped = [];
-    for (const o of [...finalOptions].sort((a, b) => a.totalMin - b.totalMin || (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity))) {
+    for (const o of [...finalOptions].sort((a, b) => a.totalMin - b.totalMin || netOf(a) - netOf(b))) {
       if (!deduped.some((d) => sigOf(d) === sigOf(o) && Math.abs(d.depart.getTime() - o.depart.getTime()) <= 120000)) {
         deduped.push(o);
       }
@@ -914,10 +917,10 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
           a !== o
           && a.walkOnly === o.walkOnly
           && a.totalMin <= o.totalMin
-          && (a.totalFare ?? Infinity) <= (o.totalFare ?? Infinity)
+          && netOf(a) <= netOf(o)
           && a.transfers <= o.transfers
           && walkMOf(a) <= walkMOf(o)
-          && (a.totalMin < o.totalMin || (a.totalFare ?? Infinity) < (o.totalFare ?? Infinity) || a.transfers < o.transfers || walkMOf(a) < walkMOf(o)),
+          && (a.totalMin < o.totalMin || netOf(a) < netOf(o) || a.transfers < o.transfers || walkMOf(a) < walkMOf(o)),
       );
     let kept = deduped.filter((o) => !dominatedOpt(o));
     const walkOnlyOpt = kept.find((o) => o.walkOnly);
@@ -951,7 +954,7 @@ export function rankPlanOptions(options, sort, raining) {
       (raining ? effective(a) - effective(b) : a.arrive.getTime() - b.arrive.getTime())
       || effective(a) - effective(b)
       || (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity),
-    cheapest: (a, b) => (convertedTotalOf(a) ?? Infinity) - (convertedTotalOf(b) ?? Infinity) || effective(a) - effective(b),
+    cheapest: (a, b) => (netFareOfPlanOption(a) ?? Infinity) - (netFareOfPlanOption(b) ?? Infinity) || effective(a) - effective(b),
     transfers: (a, b) => a.transfers - b.transfers || effective(a) - effective(b),
   };
   const hasSusp = (o) => o.noticeWarnings.some((w) => w.kind === "suspended");

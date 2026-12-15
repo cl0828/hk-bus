@@ -677,4 +677,9 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
   line-height: 1.5;
 }
 .custom-crumb .step-pending { color: var(--accent); font-weight: 700; }
+.bbi-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 6px 0 2px; }
+.bbi-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; margin: 8px 0; }
+.bbi-list { max-height: 240px; overflow-y: auto; margin-top: 6px; }
+.bbi-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
+.bbi-row:last-child { border-bottom: none; }
 

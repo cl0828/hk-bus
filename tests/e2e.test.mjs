@@ -230,7 +230,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
     const swSrc = readFileSync(join(ROOT, "sw.js"), "utf8");
     const m = swSrc.match(/const SHELL_ASSETS = \[([\s\S]*?)\];/);
     const assets = [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]);
-    for (const rel of [...assets, "./data.json", "./notices.json", "./sw.js"]) {
+    for (const rel of [...assets, "./data.json", "./notices.json", "./bbi.json", "./sw.js"]) {
       const res = serveStatic(rel);
       assert.equal(res.status, 200, `Expected 200 for ${rel}`);
       assert.ok(res.body.byteLength > 0, `Empty asset ${rel}`);
@@ -244,7 +244,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
   it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.4"'));
+    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.5"'));
   });
 });
 
@@ -309,7 +309,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.4 · 2026-12-15"));
+      assert.ok(appEl.innerHTML.includes("版本 v4.5 · 2026-12-15"));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();
@@ -428,7 +428,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.tab = "about";
       state.view = { name: "home" };
       doRender();
-      assert.ok(appEl.innerHTML.includes("v4.4"));
+      assert.ok(appEl.innerHTML.includes("v4.5"));
       assert.equal(appEl.innerHTML.includes("v3.8："), false, "Changelog bullets should be removed from About");
       assert.equal(appEl.innerHTML.includes("嶼巴冇即時到站時間"), false, "Outdated NLB disclaimer should be removed");
 

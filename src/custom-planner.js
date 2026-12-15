@@ -2,6 +2,7 @@
 // Supports 2 legs (1 transfer) or 3 legs (2 transfers) with multi-route selection
 // (up to 5 candidate routes on Leg 1, Leg 2, and Leg 3) so the app evaluates live
 // ETAs / timetables across all selected combinations and highlights the best match.
+import { evaluateJourneyBbi, loadBbi } from "./bbi.js";
 import { liveEtasAtStop } from "./eta.js";
 import { legFare } from "./fares.js";
 import { loadNotices, noticesForRoute } from "./notices.js";
@@ -453,6 +454,7 @@ export async function computeCustomTransfer(cfg) {
   const liveMap = new Map();
   const trafficPromise = nearTerm ? fetchTrafficNews().catch(() => []) : Promise.resolve([]);
   const noticesPromise = loadNotices().catch(() => null);
+  const bbiPromise = loadBbi().catch(() => null);
   if (nearTerm) {
     const jobs = [
       ...leg1Specs.map((s) => ({ r: s.r, stopIdx: s.boardStopIdx })),
@@ -465,7 +467,7 @@ export async function computeCustomTransfer(cfg) {
       liveMap.set(`${r.idx}|${stopIdx}`, res);
     });
   }
-  const [trafficItems] = await Promise.all([trafficPromise, noticesPromise]);
+  const [trafficItems] = await Promise.all([trafficPromise, noticesPromise, bbiPromise]);
 
   // Match live TD traffic alerts & stop notices affecting the selected stops and routes
   const stopNamesForAlerts = [
@@ -569,7 +571,17 @@ export async function computeCustomTransfer(cfg) {
         const fare2 = s2.alightFinal
           ? legFare(s2.r, s2.board.seq, s2.alightFinal.seq, dep2.dep)
           : legFare(s2.r, s2.board.seq, s2.r.stopIdxs.length, dep2.dep);
-        const totalFare = fare1 && fare2 ? Math.round((fare1.fare + fare2.fare) * 10) / 10 : null;
+        const totalFareRaw = fare1 && fare2 ? Math.round((fare1.fare + fare2.fare) * 10) / 10 : null;
+        const bbiAdult = fare1 && fare2
+          ? evaluateJourneyBbi(
+              [
+                { r: curR1, fare: fare1.fare, dep: d1.dep, alightTc: ic1Group.nameTc, boardTc: s1.boardNameTc },
+                { r: s2.r, fare: fare2.fare, dep: dep2.dep, alightTc: finalAlightGroup?.nameTc || "", boardTc: ic1Group.nameTc },
+              ],
+              "adult",
+            )
+          : null;
+        const totalFare = bbiAdult ? bbiAdult.netTotal : totalFareRaw;
         const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
         const sameGroupCo = curR1.co === s2.r.co || (["KMB", "LWB"].includes(curR1.co) && ["KMB", "LWB"].includes(s2.r.co));
         options.push({
@@ -580,7 +592,7 @@ export async function computeCustomTransfer(cfg) {
           totalWaitMin: wait1Min,
           totalFare,
           fare1,
-          bbiNote: sameGroupCo,
+          bbiNote: sameGroupCo && !(bbiAdult && bbiAdult.totalSaved > 0),
           late: Boolean(mode === "arrive" && target && arrFinal && arrFinal.getTime() > target.getTime()),
           sortKeyMs: arrFinal ? arrFinal.getTime() : dep2.dep.getTime(),
         });
@@ -601,10 +613,21 @@ export async function computeCustomTransfer(cfg) {
           const fare3 = s3.alightFinal
             ? legFare(s3.r, s3.board.seq, s3.alightFinal.seq, dep3.dep)
             : legFare(s3.r, s3.board.seq, s3.r.stopIdxs.length, dep3.dep);
-          const totalFare = fare1 && fare2 && fare3 ? Math.round((fare1.fare + fare2.fare + fare3.fare) * 10) / 10 : null;
+          const totalFareRaw = fare1 && fare2 && fare3 ? Math.round((fare1.fare + fare2.fare + fare3.fare) * 10) / 10 : null;
+          const bbiAdult = fare1 && fare2 && fare3
+            ? evaluateJourneyBbi(
+                [
+                  { r: curR1, fare: fare1.fare, dep: d1.dep, alightTc: ic1Group.nameTc, boardTc: s1.boardNameTc },
+                  { r: s2.r, fare: fare2.fare, dep: dep2.dep, alightTc: ic2Group.nameTc, boardTc: ic1Group.nameTc },
+                  { r: s3.r, fare: fare3.fare, dep: dep3.dep, alightTc: finalAlightGroup?.nameTc || "", boardTc: ic2Group.nameTc },
+                ],
+                "adult",
+              )
+            : null;
+          const totalFare = bbiAdult ? bbiAdult.netTotal : totalFareRaw;
           const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
           const cos = [curR1.co, s2.r.co, s3.r.co];
-          const bbiNote = cos.some((c, idx) => idx > 0 && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
+          const sameGroupCo = cos.some((c, idx) => idx > 0 && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
           options.push({
             leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2 },
             leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, isLast: Boolean(dep3.isLast), backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3 },
@@ -613,7 +636,7 @@ export async function computeCustomTransfer(cfg) {
             totalWaitMin: wait1Min + wait2Min,
             totalFare,
             fare1,
-            bbiNote,
+            bbiNote: sameGroupCo && !(bbiAdult && bbiAdult.totalSaved > 0),
             late: Boolean(mode === "arrive" && target && arrFinal && arrFinal.getTime() > target.getTime()),
             sortKeyMs: arrFinal ? arrFinal.getTime() : dep3.dep.getTime(),
           });

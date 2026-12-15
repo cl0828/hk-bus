@@ -1,5 +1,5 @@
-// Shared constants for Hong Kong Bus Routes (v4.4)
-export const APP_VERSION = "v4.4";
+// Shared constants for Hong Kong Bus Routes (v4.5)
+export const APP_VERSION = "v4.5";
 export const APP_VERSION_DATE = "2026-12-15";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
@@ -33,7 +33,7 @@ export const FARE_TYPE_OPTIONS = [
   ["elderly", "長者"],
 ];
 
-export const PROJECTED_FARE_NOTE = "車費為預計金額，以上車時八達通讀卡機顯示為準；轉乘優惠未計算";
+export const PROJECTED_FARE_NOTE = "車費為預計金額（行程規劃已估算九巴／龍運／城巴八達通轉乘優惠），以上車時八達通讀卡機顯示為準";
 
 export const RACECOURSE_ROUTES = new Set(["848", "868", "869", "872", "872X", "887", "888", "889", "891", "893"]);
 export const RESIDENT_ROUTES = new Set(["331", "331S", "917", "918", "945"]);

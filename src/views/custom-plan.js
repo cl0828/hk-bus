@@ -1,4 +1,5 @@
 // Custom Transfer Planner UI (行程規劃 → 自訂轉車)
+import { bbiBadgeHtml, evaluateJourneyBbi } from "../bbi.js";
 import {
   computeCustomTransfer,
   connectingRoutesAtGroup,
@@ -7,7 +8,7 @@ import {
   leg1AlternativeRoutes,
   MAX_CUSTOM_LEG_ROUTES,
 } from "../custom-planner.js";
-import { bindFareChips, convertFare, fareChipRowHtml } from "../fares.js";
+import { bindFareChips, fareChipRowHtml } from "../fares.js";
 import { noticeHtml } from "../notices.js";
 import { defaultPlanTime } from "../planner.js";
 import { bindLiveSearch, bindRouteCards, searchFieldHtml, searchRoutes } from "../search.js";
@@ -22,15 +23,15 @@ function basisTag(basis) {
   return basis === "live" ? "即時班次" : "時間表預估";
 }
 
-function convertedOptionFare(opt, r1) {
+function optionBbiSummary(opt, trip, meta) {
+  const r1 = trip.r1 || meta.r1;
   const legs = [
-    { fare: opt.fare1?.fare, route: r1.route, co: r1.co },
-    { fare: opt.leg2?.fare?.fare, route: opt.leg2?.r.route, co: opt.leg2?.r.co },
-    ...(opt.leg3 ? [{ fare: opt.leg3.fare?.fare, route: opt.leg3.r.route, co: opt.leg3.r.co }] : []),
+    { r: r1, fare: opt.fare1?.fare, dep: trip.dep1, alightTc: meta.ic1NameTc, boardTc: trip.board1NameTc || meta.board1NameTc },
+    { r: opt.leg2?.r, fare: opt.leg2?.fare?.fare, dep: opt.leg2?.dep, alightTc: opt.leg3 ? meta.ic2NameTc : (meta.finalAlightNameTc || ""), boardTc: meta.ic1NameTc },
+    ...(opt.leg3 ? [{ r: opt.leg3.r, fare: opt.leg3.fare?.fare, dep: opt.leg3.dep, alightTc: meta.finalAlightNameTc || "", boardTc: meta.ic2NameTc }] : []),
   ];
-  if (legs.some((l) => l.fare == null)) return null;
-  const total = legs.reduce((sum, l) => sum + convertFare(l.fare, l.route, l.co), 0);
-  return Math.round(total * 10) / 10;
+  if (legs.some((l) => !l.r || l.fare == null)) return null;
+  return evaluateJourneyBbi(legs);
 }
 
 function customWeatherHtml() {
@@ -89,7 +90,8 @@ function customTripCardHtml(trip, meta) {
     </div>`;
   }
 
-  const fareVal = convertedOptionFare(best, r1);
+  const bestBbi = optionBbiSummary(best, trip, meta);
+  const fareVal = bestBbi ? bestBbi.netTotal : null;
   const bestRouteChain = best.leg3
     ? `${r1.route} → ${best.leg2.r.route} → ${best.leg3.r.route}`
     : `${r1.route} → ${best.leg2.r.route}`;
@@ -155,20 +157,25 @@ function customTripCardHtml(trip, meta) {
         <div class="dim small" style="margin-top:3px">往 ${esc(best.leg3.r.destTc)}${best.arrFinal ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg3.rideMin} 分鐘）` : ""}</div>
       </div>` : ""}
       ${best.totalMin != null ? `<p class="small bold" style="margin:6px 0 0">全程合共約 ${best.totalMin} 分鐘（轉車總計等約 ${best.totalWaitMin} 分鐘）</p>` : ""}
-      ${best.bbiNote ? `<p class="dim small" style="margin:4px 0 0">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公布為準。</p>` : ""}
+      ${bestBbi && bestBbi.totalSaved > 0
+        ? bbiBadgeHtml(bestBbi)
+        : best.bbiNote
+          ? `<p class="dim small" style="margin:4px 0 0">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公布為準。</p>`
+          : ""}
     </div>
 
     ${trip.alternatives.length ? `<div class="custom-alts">
       <p class="dim small bold" style="margin:0 0 4px">其他已選候選路線</p>
       ${trip.alternatives.map((alt) => {
         const label = alt.leg3 ? `${alt.leg2.r.route} → ${alt.leg3.r.route}` : alt.leg2.r.route;
-        const fAlt = convertedOptionFare(alt, r1);
+        const altBbi = optionBbiSummary(alt, trip, meta);
+        const fAlt = altBbi ? altBbi.netTotal : null;
         return `<div class="custom-alt-row">
           <span class="bold accent">${esc(label)}</span>
           <span>${clockOf(alt.leg2.dep)} 開出${alt.leg3 ? ` → ${clockOf(alt.leg3.dep)}` : ""}</span>
           <span class="dim">等約 ${alt.totalWaitMin} 分鐘</span>
           ${alt.arrFinal ? `<span class="dim">→ ${clockOf(alt.arrFinal)} 到</span>` : ""}
-          ${fAlt != null ? `<span class="dim">$${fAlt.toFixed(1)}</span>` : ""}
+          ${fAlt != null ? `<span class="dim">$${fAlt.toFixed(1)}${altBbi?.totalSaved > 0 ? `（已減 $${altBbi.totalSaved.toFixed(1)}）` : ""}</span>` : ""}
         </div>`;
       }).join("")}
     </div>` : ""}

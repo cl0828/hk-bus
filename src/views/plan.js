@@ -1,5 +1,6 @@
+import { bbiBadgeHtml, journeyBbiOfPlanOption, netFareOfPlanOption } from "../bbi.js";
 import { LEG_COLORS } from "../constants.js";
-import { bindFareChips, convertedTotalOf, excludedNote, fareChipRowHtml, fareText } from "../fares.js";
+import { bindFareChips, excludedNote, fareChipRowHtml, fareText } from "../fares.js";
 import { favBadgeHtml, isFavGroup } from "../favourites.js";
 import { drawMap } from "../map.js";
 import { noticeHtml } from "../notices.js";
@@ -179,7 +180,7 @@ function planCompareHtml(shown) {
   const labelA = `方案 ${ia + 1}`, labelB = `方案 ${ib + 1}`;
   const routesOf = (o) => o.legs.filter((l) => l.kind === "bus").map((l) => l.r.route).join(" → ") || "步行直達";
   const walkOf = (o) => o.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
-  const fareA = convertedTotalOf(a), fareB = convertedTotalOf(b);
+  const fareA = netFareOfPlanOption(a), fareB = netFareOfPlanOption(b);
   const nearTie = Math.abs(a.totalMin - b.totalMin) <= 2;
   const arriveDiffMin = Math.abs(a.arrive.getTime() - b.arrive.getTime()) / 60000;
   const rows = [
@@ -257,7 +258,7 @@ function planCardHtml(opt, index, shown) {
   const basisLabel = opt.walkOnly ? "步行" : opt.basis === "live" ? "即時班次" : opt.basis === "mixed" ? "即時＋時間表" : "時間表預估";
   const tags = [];
   if (state.planSort === "fastest" && opt.totalMin === Math.min(...shown.map((o) => o.totalMin))) tags.push(`<span class="tag accent">最快</span>`);
-  if (state.planSort === "cheapest" && (convertedTotalOf(opt) ?? Infinity) === Math.min(...shown.map((o) => convertedTotalOf(o) ?? Infinity))) tags.push(`<span class="tag accent">最平</span>`);
+  if (state.planSort === "cheapest" && (netFareOfPlanOption(opt) ?? Infinity) === Math.min(...shown.map((o) => netFareOfPlanOption(o) ?? Infinity))) tags.push(`<span class="tag accent">最平</span>`);
   if (opt.walkOnly) tags.push(`<span class="tag">🚶 步行直達 · 不用搭車</span>`);
   else if (opt.transfers >= 2) tags.push(`<span class="tag">轉車兩次</span>`);
 
@@ -296,7 +297,8 @@ function planCardHtml(opt, index, shown) {
   const optKey = planOptionKey(opt);
   const checked = state.compareKeys.includes(optKey);
   const disabled = state.compareKeys.length >= 2 && !checked;
-  const totalConverted = convertedTotalOf(opt);
+  const bbi = journeyBbiOfPlanOption(opt);
+  const totalConverted = netFareOfPlanOption(opt);
 
   return `<div class="card" data-plan-card="${index}" id="plan-card-${index}">
     ${shown.length > 1 ? `<label class="cmpcheck"><input type="checkbox" data-compare="${index}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} aria-label="比較呢個方案（${esc(busLegs.map((l) => l.r.route).join(" 轉 "))}，${clockOf(opt.depart)} 出發）">比較${disabled ? `<span class="dim small" style="font-weight:400">（已揀 2 個）</span>` : ""}</label>` : ""}
@@ -306,6 +308,7 @@ function planCardHtml(opt, index, shown) {
       <span class="times">${clockOf(opt.depart)} → ${clockOf(opt.arrive)}</span>
       <span class="fare ${!opt.walkOnly && totalConverted == null ? "unknown" : ""}">${opt.walkOnly ? "免費" : totalConverted != null ? `${opt.legs.some((l) => l.fareKind === "cap") ? "≤" : ""}$${totalConverted.toFixed(1)}` : "車費不詳"}</span>
     </div>
+    ${bbiBadgeHtml(bbi)}
     <p class="small" style="margin:2px 0">出發至到達約 ${opt.durationMin} 分鐘${opt.waitMin > 0 ? `<span class="dim"> · 連出發前等車合共約 ${opt.totalMin} 分鐘（等車約 ${opt.waitMin} 分鐘）</span>` : ""}</p>
     <p class="small" style="margin:4px 0">
       ${busLegs.map((l, i) => `${i > 0 ? `<span class="dim"> → </span>` : ""}<button data-route="${l.routeIdx}" data-seq="${l.boardSeq}" style="min-height:0" aria-label="路線 ${esc(l.r.route)}，查看沿途車站"><span class="routeno" style="font-size:17px">${esc(l.r.route)}</span></button>${coChips(l.r.cos)}`).join("")}
@@ -443,6 +446,7 @@ function bindPlanCards() {
       });
       const lastLeg = opt.legs[opt.legs.length - 1];
       pins.push({ lat: lastLeg.alightLat, lng: lastLeg.alightLng, label: String(pinNo), title: `落車：${lastLeg.alightTc}` });
+      const detailBbi = journeyBbiOfPlanOption(opt);
       detail.innerHTML = `
         <h3 style="margin:10px 0 2px;font-size:16px">車站位置地圖 <span class="dim small" style="font-weight:400">彩色線 = 巴士行車路線（沿道路）· 黃色虛線 = 實際步行路線</span></h3>
         <div class="legend">${legend.join("")}${opt.legs.some((l) => l.kind === "walk") ? `<span><span class="sw" style="background:#ffb000"></span>步行</span>` : ""}</div>
@@ -461,7 +465,7 @@ function bindPlanCards() {
             </div>`).join("")}
         </div>
         ${!opt.fareComplete ? `<p class="dim small">部分車程未有車費資料，合計只包括已知車費。</p>` : ""}
-        ${opt.bbiNote ? `<p class="dim small">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公佈為準，合計未扣減優惠。</p>` : ""}
+        ${detailBbi && detailBbi.totalSaved > 0 ? bbiBadgeHtml(detailBbi) : opt.bbiNote ? `<p class="dim small">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公佈為準。</p>` : ""}
         ${opt.noticeWarnings.map((w) => noticeHtml({ kind: w.kind, status: "active", affectedStopTc: w.stopTc, periodLabel: w.periodLabel, summaryTc: w.summaryTc, url: w.url }, true)).join("")}
         ${trafficHtml(opt.trafficAlerts)}`;
       const handle = drawMap(`jmap-${idx}`, pins, lines, { alwaysLoc: true });
