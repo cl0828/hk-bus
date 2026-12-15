@@ -350,3 +350,19 @@ export function groupCode(g) {
   g._code = short ? short.stopId : null;
   return g._code;
 }
+
+export function findNearestRouteStop(r, lat, lng) {
+  if (!r || lat == null || lng == null) return null;
+  const displayIdxs = displayStopIdxs(r);
+  let best = null;
+  displayIdxs.forEach((si, di) => {
+    const s = store.STOPS[si];
+    if (!s) return;
+    const seq = r.stopIdxs.indexOf(si, di) + 1;
+    const dist = haversineM(lat, lng, s.lat, s.lng);
+    if (!best || dist < best.dist) {
+      best = { si, di, seq, stop: s, dist };
+    }
+  });
+  return best;
+}

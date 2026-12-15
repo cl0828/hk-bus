@@ -8,26 +8,47 @@ let trafficCache = null;
 export const getWeatherCache = () => weatherCache;
 export const getWeatherHtml = () => weatherHtmlStr;
 
-async function fetchWeatherSignalTc() {
+const SEVERE_SIGNAL_CODES = new Set(["TC8NE", "TC8NW", "TC8SE", "TC8SW", "TC9", "TC10", "WRAINB"]);
+
+export function isSevereHkoSignal(codes) {
+  return Array.isArray(codes) && codes.some((c) => SEVERE_SIGNAL_CODES.has(c));
+}
+
+export function signalBannerHtml(w, { dismissible = false } = {}) {
+  if (!w?.signalTc) return "";
+  const severe = Boolean(w.severeSignal || isSevereHkoSignal(w.signalCodes));
+  const msg = severe
+    ? `🚨 <strong>天文台現正發出${esc(w.signalTc)}</strong> — 大部分日間巴士路線可能已暫停或即將暫停服務，請先查閱營辦商最新特別服務安排。`
+    : `⚠️ <strong>天文台現正發出${esc(w.signalTc)}</strong> — 巴士服務可能受影響（改道、班次疏落或暫停），請預留額外時間，並留意營辦商公布。`;
+  return `<div class="signalbar${severe ? " severe" : ""}" role="alert"><p style="margin:0;flex:1">${msg}</p>${dismissible ? `<button type="button" id="signaldismiss" aria-label="關閉天氣提示">✕</button>` : ""}</div>`;
+}
+
+async function fetchWeatherSignal() {
   try {
     const raw = await fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=tc", 10000);
-    const names = [];
+    const items = [];
     for (const v of Object.values(raw || {})) {
-      const name = HKO_SIGNAL_TC[v?.code];
-      if (name && !names.includes(name)) names.push(name);
+      const code = v?.code;
+      const name = HKO_SIGNAL_TC[code];
+      if (name && !items.some((x) => x.name === name)) items.push({ code, name });
     }
-    names.sort((a, b) => Number(!b.includes("暴雨")) - Number(!a.includes("暴雨")));
-    return names.join("、");
+    items.sort((a, b) => Number(!b.name.includes("暴雨")) - Number(!a.name.includes("暴雨")));
+    const signalCodes = items.map((x) => x.code);
+    return {
+      signalTc: items.map((x) => x.name).join("、"),
+      signalCodes,
+      severeSignal: isSevereHkoSignal(signalCodes),
+    };
   } catch {
-    return "";
+    return { signalTc: "", signalCodes: [], severeSignal: false };
   }
 }
 
 export async function fetchWeather() {
   if (weatherCache && Date.now() - weatherCache.at < 5 * 60000) return weatherCache.data;
-  const [raw, signalTc] = await Promise.all([
+  const [raw, sig] = await Promise.all([
     fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=rhrread&lang=tc", 15000),
-    fetchWeatherSignalTc(),
+    fetchWeatherSignal(),
   ]);
   const rainData = raw.rainfall?.data || [];
   let maxRain = 0;
@@ -38,13 +59,15 @@ export async function fetchWeather() {
     if (mx > 0) wet.push(d.place);
   }
   const warningTc = (raw.warningMessage || []).join(" ");
-  const raining = maxRain >= 2 || wet.length >= 3 || warningTc.includes("暴雨");
+  const raining = maxRain >= 2 || wet.length >= 3 || warningTc.includes("暴雨") || sig.signalTc.includes("暴雨");
   const temp = (raw.temperature?.data || []).find((d) => d.place === "香港天文台") || (raw.temperature?.data || [])[0];
   const data = {
     tempC: temp ? temp.value : null,
     raining,
     warningTc,
-    signalTc,
+    signalTc: sig.signalTc,
+    signalCodes: sig.signalCodes,
+    severeSignal: sig.severeSignal,
     districts: rainData.map((d) => ({ place: d.place, rainMm: d.max ?? 0 })).filter((d) => d.place),
     rainSummaryTc: raining
       ? `過去一小時錄得雨量（最高 ${maxRain} 毫米）${wet.length ? `：${wet.slice(0, 4).join("、")}等地區` : ""}`
@@ -59,7 +82,7 @@ export async function fetchWeather() {
 export function bindSignalDismiss() {
   document.getElementById("signaldismiss")?.addEventListener("click", () => {
     try { sessionStorage.setItem("hkbus-signal-dismissed", weatherCache?.data?.signalTc || ""); } catch { /* ignore */ }
-    weatherHtmlStr = weatherHtmlStr.replace(/<div class="signalbar"[\s\S]*?<\/div>/, "");
+    weatherHtmlStr = weatherHtmlStr.replace(/<div class="signalbar[^"]*"[\s\S]*?<\/div>/, "");
     const z = document.getElementById("weatherzone");
     if (z) z.innerHTML = weatherHtmlStr;
   });
@@ -70,9 +93,7 @@ export async function loadWeather() {
     const w = await fetchWeather();
     let dismissed = null;
     try { dismissed = sessionStorage.getItem("hkbus-signal-dismissed"); } catch { /* ignore */ }
-    const signalHtml = w.signalTc && dismissed !== w.signalTc
-      ? `<div class="signalbar" role="alert"><p style="margin:0;flex:1">⚠️ <strong>天文台現正發出${esc(w.signalTc)}</strong> — 巴士服務可能受影響（改道、班次疏落或暫停），請預留額外時間，並留意營辦商公布。</p><button type="button" id="signaldismiss" aria-label="關閉天氣提示">✕</button></div>`
-      : "";
+    const signalHtml = w.signalTc && dismissed !== w.signalTc ? signalBannerHtml(w, { dismissible: true }) : "";
     weatherHtmlStr = signalHtml
       + `<div class="weather"><span class="accent bold">香港天文台</span> ${w.tempC != null ? `${w.tempC}°C` : ""} · ${esc(w.rainSummaryTc)}${w.warningTc ? `<div class="small" style="margin-top:4px">${esc(w.warningTc)}</div>` : ""}${w.raining ? `<div class="dim small" style="margin-top:4px">落雨時行程規劃會優先建議直達或同站轉乘，避免步行轉乘淋雨。</div>` : ""}</div>`;
   } catch {

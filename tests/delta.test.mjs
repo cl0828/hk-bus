@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { FAV_MAX } from "../src/constants.js";
 import { APP_VERSION } from "../src/constants.js";
 import { bbiBadgeHtml, evaluateJourneyBbi, findBbiRule, getBbiOffersForRoute, setBbiData } from "../src/bbi.js";
 import {
@@ -18,12 +19,16 @@ import {
 import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
 import { liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
 import { boardingFare, fareStagesPrice } from "../src/fares.js";
+import { loadFavourites, moveFavourite, orderFavouritesByDistance, saveFavourites } from "../src/favourites.js";
+import { noticeHtml } from "../src/notices.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
 import { generateCandidates, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
-import { initStore, store } from "../src/store.js";
+import { findNearestRouteStop, initStore, store } from "../src/store.js";
 import { shouldAdoptServerData } from "../src/updater.js";
 import { cleanName, fold, parseHktDateTimeLocal, validDataShape } from "../src/utils.js";
+import { estimateAlightRemainingMin } from "../src/views/remind.js";
+import { isSevereHkoSignal, signalBannerHtml } from "../src/weather.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let rawData;
@@ -643,5 +648,54 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
 
     // Restore real bbi.json for subsequent tests
     setBbiData(bbiRaw);
+  });
+
+  it("v4.6: nearest route stop, favourites ordering (max 5), HKO severe signal banner, and alight ETA", () => {
+    // 1. Nearest stop along KMB 81C inbound
+    const r81c = store.ROUTES.find((r) => r.co === "KMB" && r.route === "81C" && r.bound === "I" && r.serviceType === 1);
+    assert.ok(r81c && r81c.stopIdxs.length >= 30);
+    const midStop = store.STOPS[r81c.stopIdxs[10]];
+    const nearest = findNearestRouteStop(r81c, midStop.lat + 0.0001, midStop.lng + 0.0001);
+    assert.ok(nearest && nearest.seq === 11 && nearest.dist < 50);
+
+    // 2. Favourites cap remains 5, manual reorder and non-destructive GPS ordering work
+    assert.equal(FAV_MAX, 5);
+    const g1 = store.GROUPS[0];
+    const g2 = store.GROUPS[10];
+    const g3 = store.GROUPS[20];
+    const mockFavs = [
+      { id: `stop|${g1.idx}`, kind: "stop", groupIdx: g1.idx, nameTc: g1.nameTc },
+      { id: `stop|${g2.idx}`, kind: "stop", groupIdx: g2.idx, nameTc: g2.nameTc },
+      { id: `stop|${g3.idx}`, kind: "stop", groupIdx: g3.idx, nameTc: g3.nameTc },
+    ];
+    saveFavourites(mockFavs);
+    const moved = moveFavourite(2, -1);
+    assert.deepEqual(moved.map((f) => f.id), [mockFavs[0].id, mockFavs[2].id, mockFavs[1].id]);
+    const byDist = orderFavouritesByDistance(loadFavourites(), g2.lat, g2.lng);
+    assert.equal(byDist[0].fav.id, mockFavs[1].id, "Closest favourite must sort first when GPS ordering is enabled");
+    saveFavourites([]);
+
+    // 3. HKO severe vs moderate signal banner formatting
+    assert.equal(isSevereHkoSignal(["TC3", "WRAINA"]), false);
+    assert.equal(isSevereHkoSignal(["TC8NE"]), true);
+    assert.equal(isSevereHkoSignal(["WRAINB"]), true);
+    const t3Html = signalBannerHtml({ signalTc: "三號強風信號", signalCodes: ["TC3"], severeSignal: false });
+    assert.ok(t3Html.includes("signalbar") && !t3Html.includes("severe") && t3Html.includes("三號強風信號"));
+    const t8Html = signalBannerHtml({ signalTc: "八號東北烈風或暴風信號", signalCodes: ["TC8NE"], severeSignal: true });
+    assert.ok(t8Html.includes("signalbar severe") && t8Html.includes("大部分日間巴士路線"));
+
+    // 4. Alight Reminder remaining arrival time estimate
+    const etaMin = estimateAlightRemainingMin(r81c, 5, 20, 4500, new Date("2026-12-15T11:00:00+08:00"));
+    assert.ok(etaMin != null && etaMin >= 5 && etaMin <= 90);
+    assert.equal(estimateAlightRemainingMin(r81c, 20, 20, 50), 0);
+
+    // 5. Security hardening: noticeHtml rejects non-HTTPS URLs & index.html has Leaflet SRI
+    const unsafeNotice = noticeHtml({ kind: "diversion", status: "active", periodLabel: "今日", summaryTc: "測試", url: "javascript:alert(1)" }, false);
+    assert.ok(!unsafeNotice.includes("javascript:"), "noticeHtml must drop non-HTTPS URLs");
+    const safeNotice = noticeHtml({ kind: "diversion", status: "active", periodLabel: "今日", summaryTc: "測試", url: "https://www.td.gov.hk/tc/traffic_notices/index.html" }, false);
+    assert.ok(safeNotice.includes('href="https://www.td.gov.hk/tc/traffic_notices/index.html"'));
+    const html = readFileSync(join(ROOT, "index.html"), "utf8");
+    assert.ok(html.includes('integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="'));
+    assert.ok(html.includes('integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="'));
   });
 });

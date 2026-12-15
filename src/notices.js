@@ -125,9 +125,10 @@ export function noticeBadgeLabel(n) {
 }
 
 export function noticeHtml(n, showStop) {
+  const safeUrl = typeof n.url === "string" && /^https:\/\//i.test(n.url.trim()) ? n.url.trim() : null;
   return `<div class="notice" role="alert">
-    <p style="margin:2px 0"><span class="badge ${n.kind}">${esc(noticeBadgeLabel(n))}</span>${showStop && n.affectedStopTc ? ` <span class="bold">${esc(n.affectedStopTc)}</span>` : ""} <span class="dim small">${esc(n.periodLabel)}</span></p>
+    <p style="margin:2px 0"><span class="badge ${esc(n.kind)}">${esc(noticeBadgeLabel(n))}</span>${showStop && n.affectedStopTc ? ` <span class="bold">${esc(n.affectedStopTc)}</span>` : ""} <span class="dim small">${esc(n.periodLabel)}</span></p>
     <p style="margin:4px 0;overflow-wrap:anywhere">${esc(n.summaryTc)}</p>
-    <p class="dim small" style="margin:2px 0">運輸署交通通告 · <a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer" class="bold">查看通告</a></p>
+    ${safeUrl ? `<p class="dim small" style="margin:2px 0">運輸署交通通告 · <a href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer" class="bold">查看通告</a></p>` : ""}
   </div>`;
 }

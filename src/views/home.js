@@ -7,6 +7,8 @@ import {
   favStarHtml,
   isFavGroup,
   loadFavourites,
+  moveFavourite,
+  orderFavouritesByDistance,
   resolveFavRouteStop,
   resolveFavStop,
 } from "../favourites.js";
@@ -30,6 +32,8 @@ import { clockOf, coChips, countdownText, esc, freshEtas, mapLimit } from "../ut
 import { bindSignalDismiss, getWeatherHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
+let ensureHomeLocWatch = null;
+
 function syncSearchBarButtons() {
   const nb = document.getElementById("nearbybtn");
   if (nb) { nb.classList.toggle("on", state.nearbyOpen); nb.setAttribute("aria-expanded", String(state.nearbyOpen)); }
@@ -37,25 +41,64 @@ function syncSearchBarButtons() {
   if (pb) { pb.classList.toggle("on", state.photoState.open); pb.setAttribute("aria-expanded", String(state.photoState.open)); }
 }
 
+function favOrderedEntries() {
+  const favs = loadFavourites();
+  if (state.favSortByDist && !state.favReorderMode) {
+    const loc = getUserLoc();
+    if (loc && getLocStatus() === "ok") return orderFavouritesByDistance(favs, loc.lat, loc.lng);
+  }
+  return favs.map((fav, origIdx) => ({ fav, origIdx, dist: null }));
+}
+
 function favouritesHtml() {
   const favs = loadFavourites();
   if (!favs.length) {
+    state.favReorderMode = false;
+    state.favSortByDist = false;
     return `<h2 style="font-size:16px;margin:14px 0 6px">★ 我的常用 <span class="dim small">（0/${FAV_MAX}）</span></h2><p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（最多 ${FAV_MAX} 個），之後喺度一眼睇下 3 班車。</p>`;
   }
-  return `<h2 style="font-size:16px;margin:14px 0 6px">★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>` + favs.map((f, i) => {
+  if (favs.length <= 1) {
+    state.favReorderMode = false;
+    state.favSortByDist = false;
+  }
+  const entries = favOrderedEntries();
+  const locStatus = getLocStatus();
+  const distNote = state.favSortByDist && !state.favReorderMode
+    ? (locStatus === "denied"
+        ? `<p class="dim small" style="margin:2px 0 6px" role="status">未有開啟定位，未能按距離排序；改為顯示自訂次序。</p>`
+        : locStatus === "unavailable"
+          ? `<p class="dim small" style="margin:2px 0 6px" role="status">此裝置未能提供定位，改為顯示自訂次序。</p>`
+          : locStatus !== "ok"
+            ? `<p class="dim small" style="margin:2px 0 6px" role="status">正在取得你的位置以按距離排序…</p>`
+            : "")
+    : "";
+  const controls = favs.length > 1
+    ? `<span style="display:inline-flex;gap:6px;align-items:center">
+        <button type="button" id="favsortdist" class="btn2 small${state.favSortByDist && !state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${Boolean(state.favSortByDist && !state.favReorderMode)}">📍 最近優先</button>
+        <button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "排序"}</button>
+      </span>`
+    : "";
+  const header = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 6px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>${controls}</div>${distNote}`;
+  return header + entries.map(({ fav: f, origIdx, dist }, displayIdx) => {
     const resolved = f.kind === "stop" ? resolveFavStop(f) : null;
     const dir = f.kind === "stop" ? ((resolved ? groupRoutesText(resolved) : "") || f.dirTc || "") : "";
     const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
+    const distBadge = Number.isFinite(dist)
+      ? `<span class="small accent bold" style="margin-left:6px">${dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${Math.round(dist)} 米`}</span>`
+      : "";
     const main = f.kind === "stop"
-      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span><span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
-      : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
-    return `<div class="card favcard"><div class="favrow">${favStarHtml(starFav)}<button class="tapblock" data-favopen="${i}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${i}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button></div></div>`;
+      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
+      : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}${distBadge}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
+    const reorderBtns = state.favReorderMode
+      ? `<div class="favreorder"><button type="button" class="btn2" data-favmove="${origIdx}|-1" ${origIdx === 0 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移上" title="移上">↑</button><button type="button" class="btn2" data-favmove="${origIdx}|1" ${origIdx === favs.length - 1 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移下" title="移下">↓</button></div>`
+      : "";
+    return `<div class="card favcard"><div class="favrow">${favStarHtml(starFav)}<button class="tapblock" data-favopen="${origIdx}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${displayIdx}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button>${reorderBtns}</div></div>`;
   }).join("");
 }
 
 async function loadFavouriteLive() {
-  const favs = loadFavourites();
-  await mapLimit(favs, 5, async (f, i) => {
+  const entries = favOrderedEntries();
+  await mapLimit(entries, 5, async ({ fav: f }, i) => {
     const zone = document.getElementById(`favlive-${i}`);
     if (!zone) return;
     try {
@@ -118,6 +161,28 @@ function renderFavZone() {
     });
   });
   bindFavStars(favzone, () => renderFavZone());
+  favzone.querySelector("#favreorderbtn")?.addEventListener("click", () => {
+    state.favReorderMode = !state.favReorderMode;
+    if (state.favReorderMode) state.favSortByDist = false;
+    renderFavZone();
+  });
+  favzone.querySelector("#favsortdist")?.addEventListener("click", () => {
+    state.favSortByDist = !state.favSortByDist;
+    if (state.favSortByDist) {
+      state.favReorderMode = false;
+      startLocWatch();
+      ensureHomeLocWatch?.();
+    }
+    renderFavZone();
+  });
+  favzone.querySelectorAll("[data-favmove]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const [idx, delta] = b.dataset.favmove.split("|").map(Number);
+      moveFavourite(idx, delta);
+      renderFavZone();
+    });
+  });
   loadFavouriteLive();
 }
 
@@ -224,17 +289,20 @@ export function renderSearch($app) {
   const attachNearbyLoc = () => {
     if (removeNearbyLoc) return;
     const unsub = addLocListener(() => {
-      if (state.tab !== "search" || state.view.name !== "home" || !state.nearbyOpen) {
+      if (state.tab !== "search" || state.view.name !== "home") {
         unsub();
         removeNearbyLoc = null;
         return;
       }
-      updateNearbyZone();
+      if (state.nearbyOpen) updateNearbyZone();
+      if (state.favSortByDist && !state.favReorderMode) renderFavZone();
     });
     removeNearbyLoc = unsub;
     registerCleanup(() => { if (removeNearbyLoc) { removeNearbyLoc(); removeNearbyLoc = null; } });
   };
-  if (state.nearbyOpen) attachNearbyLoc();
+  ensureHomeLocWatch = attachNearbyLoc;
+  registerCleanup(() => { if (ensureHomeLocWatch === attachNearbyLoc) ensureHomeLocWatch = null; });
+  if (state.nearbyOpen || state.favSortByDist) attachNearbyLoc();
 
   document.getElementById("nearbybtn").addEventListener("click", () => {
     state.nearbyOpen = !state.nearbyOpen;

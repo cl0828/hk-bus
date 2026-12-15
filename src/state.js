@@ -14,6 +14,8 @@ export const state = {
   routeStopLimit: 15,
   nearbyOpen: false,
   photoState: { open: false },
+  favReorderMode: false,
+  favSortByDist: false,
 
   // Board view state
   boardQuery: "",

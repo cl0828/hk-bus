@@ -231,6 +231,12 @@ function registerServiceWorker() {
 
 // ---- Boot sequence: instant IndexedDB load + background freshness sync ----
 async function boot() {
+  try {
+    const params = new URLSearchParams(location.search);
+    if (params.has("v") && [...params.keys()].length === 1) {
+      history.replaceState(history.state, "", location.pathname + location.hash);
+    }
+  } catch { /* ignore */ }
   bindDataUpdater();
 
   // 1. Try IndexedDB first (migrates & frees legacy localStorage blob if present)

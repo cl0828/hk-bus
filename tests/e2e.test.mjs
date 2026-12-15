@@ -4,6 +4,8 @@ import { dirname, extname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { APP_VERSION, APP_VERSION_LABEL } from "../src/constants.js";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // ---- Tree-structured lightweight DOM harness for full view E2E smoke testing ----
@@ -244,7 +246,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
   it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.5"'));
+    assert.ok(res.body.toString("utf8").includes(`name="hkbus-version" content="${APP_VERSION}"`));
   });
 });
 
@@ -309,7 +311,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.5 · 2026-12-15"));
+      assert.ok(appEl.innerHTML.includes(APP_VERSION_LABEL));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();
@@ -428,7 +430,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.tab = "about";
       state.view = { name: "home" };
       doRender();
-      assert.ok(appEl.innerHTML.includes("v4.5"));
+      assert.ok(appEl.innerHTML.includes(APP_VERSION));
       assert.equal(appEl.innerHTML.includes("v3.8："), false, "Changelog bullets should be removed from About");
       assert.equal(appEl.innerHTML.includes("嶼巴冇即時到站時間"), false, "Outdated NLB disclaimer should be removed");
 

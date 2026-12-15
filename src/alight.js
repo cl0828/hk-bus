@@ -1,6 +1,7 @@
 import { ALIGHT_KEY } from "./constants.js";
-import { state } from "./state.js";
+import { setTab, state } from "./state.js";
 import { lsGet, lsRemove, lsSet } from "./storage.js";
+import { store } from "./store.js";
 
 let wakeLockSentinel = null;
 
@@ -18,6 +19,37 @@ export function loadAlightSetting() {
 export function saveAlightSetting(v) {
   if (v) lsSet(ALIGHT_KEY, JSON.stringify(v));
   else lsRemove(ALIGHT_KEY);
+}
+
+export function openAlightForLeg(routeIdx, alightSeq) {
+  const rr = store.ROUTES[routeIdx];
+  if (!rr || !alightSeq || alightSeq < 1 || alightSeq > rr.stopIdxs.length) return;
+  const st = store.STOPS[rr.stopIdxs[alightSeq - 1]];
+  if (!st) return;
+  saveAlightSetting({
+    routeIdx,
+    route: rr.route,
+    co: rr.co,
+    destTc: rr.destTc,
+    alightSeq,
+    alightNameTc: st.nameTc,
+    savedAt: Date.now(),
+  });
+  state.alightJustSet = true;
+  state.alightRouteIdx = routeIdx;
+  state.alightSeqSel = alightSeq;
+  state.alightTracking = false;
+  setTab("remind");
+}
+
+export function bindAlightButtons(root) {
+  root?.querySelectorAll("[data-alight]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const [ri, sq] = b.dataset.alight.split("|").map(Number);
+      openAlightForLeg(ri, sq);
+    });
+  });
 }
 
 export async function acquireWakeLock() {

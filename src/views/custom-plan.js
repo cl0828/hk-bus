@@ -1,4 +1,5 @@
 // Custom Transfer Planner UI (行程規劃 → 自訂轉車)
+import { bindAlightButtons } from "../alight.js";
 import { bbiBadgeHtml, evaluateJourneyBbi } from "../bbi.js";
 import {
   computeCustomTransfer,
@@ -16,7 +17,7 @@ import { peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
 import { setRefreshTimer, state, triggerRender } from "../state.js";
 import { store } from "../store.js";
 import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
-import { districtRainAt, fetchWeather, getWeatherCache, trafficHtml } from "../weather.js";
+import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 function basisTag(basis) {
@@ -54,7 +55,6 @@ function customWeatherHtml() {
     const gf = store.GROUPS[cp.alightGroupIdx];
     if (gf) cards.push({ role: "目的地", nameTc: gf.nameTc, lat: gf.lat, lng: gf.lng });
   }
-  if (!cards.length) return "";
   if (!getWeatherCache()) {
     fetchWeather()
       .then(() => {
@@ -63,7 +63,9 @@ function customWeatherHtml() {
       })
       .catch(() => {});
   }
-  return `<div aria-label="沿途天氣（起點、轉車站、目的地）" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
+  const signalHtml = signalBannerHtml(getWeatherCache()?.data);
+  if (!cards.length) return signalHtml;
+  return `${signalHtml}<div aria-label="沿途天氣（起點、轉車站、目的地）" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
     ${cards.map((c) => {
       const r = districtRainAt(c.lat, c.lng);
@@ -130,7 +132,7 @@ function customTripCardHtml(trip, meta) {
     <p class="small" style="margin:4px 0">
       <button data-route="${r1.idx}" style="min-height:0"><span class="routeno" style="font-size:16px">${esc(r1.route)}</span></button>${coChips(r1.cos)}
       <span class="dim">${clockOf(trip.dep1)} 由「${esc(board1NameTc)}」開出（${basisTag(trip.basis1)}${trip.rmk1 ? ` · ${esc(trip.rmk1)}` : ""}）${trip.board1WalkM > 0 ? ` · 🚶 步行約 ${trip.board1WalkM} 米去上車` : ""}</span>
-      <span class="dim" style="display:block">預計 ${clockOf(trip.arr1)} 到達「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）</span>
+      <span class="dim" style="display:block">預計 ${clockOf(trip.arr1)} 到達「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）${trip.alight1Seq ? ` <button type="button" class="btn2 alight-mini" data-alight="${r1.idx}|${trip.alight1Seq}" aria-label="設定 ${esc(r1.route)} 喺${esc(meta.ic1NameTc)}落車提醒">落車提醒</button>` : ""}</span>
       ${trip.isLast1 ? `<span class="red-text bold" style="display:block">⚠️ 此班 ${esc(r1.route)} 為尾班車，今日已無下一班車</span>` : ""}
     </p>
 
@@ -144,7 +146,7 @@ function customTripCardHtml(trip, meta) {
         </div>
         <div style="margin-top:4px">${leg2WaitBadge}${best.leg2.isLast ? `<span class="tag red">尾班車 · 錯過就冇車</span>` : ""}${best.leg2.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg2.walkM} 米（${best.leg2.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
         ${backupLineHtml(best.leg2)}
-        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg2.r.destTc)}${best.leg2.arr ? ` · 預計 ${clockOf(best.leg2.arr)} 到「${esc(meta.ic2NameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : best.arrFinal && !best.leg3 ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : ""}</div>
+        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg2.r.destTc)}${best.leg2.arr ? ` · 預計 ${clockOf(best.leg2.arr)} 到「${esc(meta.ic2NameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : best.arrFinal && !best.leg3 ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : ""}${best.leg2.alightSeq ? ` <button type="button" class="btn2 alight-mini" data-alight="${best.leg2.r.idx}|${best.leg2.alightSeq}" aria-label="設定 ${esc(best.leg2.r.route)} 喺${esc(best.leg3 ? meta.ic2NameTc : (meta.finalAlightNameTc || ""))}落車提醒">落車提醒</button>` : ""}</div>
       </div>
       ${best.leg3 ? `<div class="leg" style="margin:8px 0 2px;border-left-color:#38bdf8">
         <div>
@@ -154,7 +156,7 @@ function customTripCardHtml(trip, meta) {
         </div>
         <div style="margin-top:4px">${leg3WaitBadge}${best.leg3.isLast ? `<span class="tag red">尾班車 · 錯過就冇車</span>` : ""}${best.leg3.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg3.walkM} 米（${best.leg3.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
         ${backupLineHtml(best.leg3)}
-        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg3.r.destTc)}${best.arrFinal ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg3.rideMin} 分鐘）` : ""}</div>
+        <div class="dim small" style="margin-top:3px">往 ${esc(best.leg3.r.destTc)}${best.arrFinal ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg3.rideMin} 分鐘）` : ""}${best.leg3.alightSeq ? ` <button type="button" class="btn2 alight-mini" data-alight="${best.leg3.r.idx}|${best.leg3.alightSeq}" aria-label="設定 ${esc(best.leg3.r.route)} 喺${esc(meta.finalAlightNameTc || "")}落車提醒">落車提醒</button>` : ""}</div>
       </div>` : ""}
       ${best.totalMin != null ? `<p class="small bold" style="margin:6px 0 0">全程合共約 ${best.totalMin} 分鐘（轉車總計等約 ${best.totalWaitMin} 分鐘）</p>` : ""}
       ${bestBbi && bestBbi.totalSaved > 0
@@ -252,6 +254,7 @@ function updateCustomResultsZone() {
   z.innerHTML = customResultsHtml();
   bindFareChips(() => updateCustomResultsZone());
   bindRouteCards(z, "返回自訂轉車");
+  bindAlightButtons(z);
   document.getElementById("customrefresh")?.addEventListener("click", () => runCustomPlan(false));
 }
 

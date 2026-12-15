@@ -1,10 +1,20 @@
 import { acquireWakeLock, loadAlightSetting, releaseWakeLock, saveAlightSetting } from "../alight.js";
 import { addLocListener, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
+import { legRideMin } from "../planner.js";
 import { bindLiveSearch, searchFieldHtml, searchRoutes } from "../search.js";
 import { registerCleanup, state, triggerRender } from "../state.js";
 import { store } from "../store.js";
-import { coChips, esc, haversineM } from "../utils.js";
+import { clockOf, coChips, esc, haversineM } from "../utils.js";
 import { footerHtml } from "./about.js";
+
+export function estimateAlightRemainingMin(r, curSeq, alightSeq, distM, now = new Date()) {
+  if (!r || !alightSeq) return null;
+  if (curSeq >= alightSeq) return distM != null && distM <= 120 ? 0 : 1;
+  const ride = legRideMin(r, Math.max(1, curSeq), alightSeq, now);
+  if (ride != null && ride > 0) return ride;
+  if (distM != null && Number.isFinite(distM)) return Math.max(1, Math.round(distM / 350));
+  return Math.max(1, (alightSeq - curSeq) * 2);
+}
 
 function renderAlightTracking($app, r) {
   const stops = r.stopIdxs.map((si, i) => ({ seq: i + 1, ...store.STOPS[si] }));
@@ -60,6 +70,8 @@ function renderAlightTracking($app, r) {
   const arrived = remaining === 0 && dist <= 120;
   const warn = !arrived && (remaining <= 2 || dist <= 400);
   const urgent = !arrived && (remaining <= 1 || dist <= 200);
+  const etaMin = arrived ? 0 : estimateAlightRemainingMin(r, curSeq, state.alightSeqSel, dist);
+  const etaClock = etaMin > 0 ? clockOf(new Date(Date.now() + etaMin * 60000)) : null;
 
   $app.innerHTML = `<div style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:40px 20px calc(24px + env(safe-area-inset-bottom));background:var(--bg)" role="alert" aria-live="polite">${urgent || arrived ? `<div aria-hidden="true" class="alight-flash" style="position:fixed;inset:0;z-index:-1;pointer-events:none"></div>` : ""}
     <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
@@ -72,7 +84,8 @@ function renderAlightTracking($app, r) {
       <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(current.nameTc)}</p>
       <p class="dim small bold" style="margin:14px 0 0">下一站</p>
       <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(next.nameTc)}</p>
-      <p class="bold" style="font-size:18px">去 ${esc(alight.nameTc)} 仲有 ${remaining} 站 · 約 ${dist} 米</p>
+      <p class="bold" style="font-size:18px;margin-bottom:4px">去 ${esc(alight.nameTc)} 仲有 ${remaining} 站 · 約 ${dist} 米</p>
+      ${etaMin > 0 ? `<p class="accent bold" style="font-size:18px;margin:0">預計約 ${etaMin} 分鐘到站（約 ${etaClock}）</p>` : ""}
     </div>
     <div>${stops.filter((st) => st.seq <= state.alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === state.alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("")}</div>
     <button id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>

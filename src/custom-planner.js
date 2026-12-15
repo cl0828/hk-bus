@@ -585,7 +585,7 @@ export async function computeCustomTransfer(cfg) {
         const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
         const sameGroupCo = curR1.co === s2.r.co || (["KMB", "LWB"].includes(curR1.co) && ["KMB", "LWB"].includes(s2.r.co));
         options.push({
-          leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, fare: fare2 },
+          leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, fare: fare2, alightSeq: s2.alightFinal?.seq || null },
           leg3: null,
           arrFinal,
           totalMin,
@@ -629,8 +629,8 @@ export async function computeCustomTransfer(cfg) {
           const cos = [curR1.co, s2.r.co, s3.r.co];
           const sameGroupCo = cos.some((c, idx) => idx > 0 && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
           options.push({
-            leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2 },
-            leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, isLast: Boolean(dep3.isLast), backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3 },
+            leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2, alightSeq: s2.alightAtIc2.seq },
+            leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, isLast: Boolean(dep3.isLast), backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3, alightSeq: s3.alightFinal?.seq || null },
             arrFinal,
             totalMin,
             totalWaitMin: wait1Min + wait2Min,
@@ -650,6 +650,7 @@ export async function computeCustomTransfer(cfg) {
       board1NameTc: s1.boardNameTc,
       board1WalkM: s1.walkM,
       board1WalkMin: s1.walkMin,
+      alight1Seq: s1.alight1.seq,
       dep1: d1.dep,
       basis1: d1.basis,
       rmk1: d1.rmk,

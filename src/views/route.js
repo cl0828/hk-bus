@@ -1,4 +1,4 @@
-import { saveAlightSetting } from "../alight.js";
+import { bindAlightButtons } from "../alight.js";
 import { getBbiOffersForRoute, loadBbi } from "../bbi.js";
 import { PROJECTED_FARE_NOTE } from "../constants.js";
 import { clocksHtml, computeBusMarks, etaStatusHtml, liveRouteEtas } from "../eta.js";
@@ -14,12 +14,12 @@ import {
   sectionalSummary,
 } from "../fares.js";
 import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites.js";
-import { drawMap } from "../map.js";
+import { addLocListener, drawMap, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { roadGeometry } from "../routing.js";
 import { lastEtaHtml, serviceHoursSummary, serviceLabel } from "../services.js";
-import { goBack, openBoard, openRoute, registerCleanup, setRefreshTimer, setTab, state, triggerRender } from "../state.js";
-import { displayStopIdxs, findReverseRoute, store } from "../store.js";
+import { goBack, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
+import { displayStopIdxs, findNearestRouteStop, findReverseRoute, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, freshEtas, isArrivingEta, specialLabel } from "../utils.js";
 import { fetchTrafficNews, trafficForStops, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
@@ -32,25 +32,27 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
   const prevFare = seq > 1 ? boardingFare(r, seq - 1) : null;
   const isChange = fare != null && prevFare != null && fare !== prevFare;
   const entry = etaResult?.bySeq.get(seq);
-  const etas = isTerminusStop || susp.has(seq) ? [] : freshEtas(entry?.etas || [], nowMs);
+  const etas = susp.has(seq) ? [] : freshEtas(entry?.etas || [], nowMs);
   const first = etas[0];
-  const longRemark = !first && etaResult?.state === "ok" ? (entry?.remark || serviceLabel(r)) : null;
+  const longRemark = !first && etaResult?.state === "ok"
+    ? (entry?.remark || (isTerminusStop ? null : serviceLabel(r)))
+    : null;
 
   let countdown;
-  if (isTerminusStop) countdown = `<div class="countdown none">終點站</div>`;
-  else if (susp.has(seq)) countdown = `<div class="countdown none">此站暫停使用</div>`;
-  else if (!etaResult) countdown = `<div class="countdown none">載入中…</div>`;
+  if (susp.has(seq)) countdown = `<div class="countdown none">此站暫停使用</div>`;
+  else if (!etaResult) countdown = `<div class="countdown none">${isTerminusStop ? "終點站" : "載入中…"}</div>`;
+  else if (first) countdown = `<div class="countdown">${countdownText(first.eta, nowMs)}</div>`;
+  else if (isTerminusStop) countdown = `<div class="countdown none">終點站</div>`;
   else if (etaResult.state === "none") countdown = `<div class="countdown none">未有即時班次資料</div>`;
   else if (etaResult.state === "unavailable") countdown = `<div class="countdown none">未能載入班次</div>`;
-  else if (first) countdown = `<div class="countdown">${countdownText(first.eta, nowMs)}</div>`;
   else countdown = `<div class="countdown none">暫無班次</div>`;
 
   const g = store.groupByStopIdx.get(si);
-  const mark = isTerminusStop || susp.has(seq) ? null : marks.get(seq);
+  const mark = susp.has(seq) ? null : marks.get(seq);
   return `<li class="card" id="route-stop-${seq}" ${highlightSeq === seq ? 'style="outline:2px solid var(--accent)"' : ""}>
     <div class="stopflex">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
       <button class="tapblock" data-stopgroup="${g ? g.idx : ""}" aria-label="查看車站 ${esc(s.nameTc)} 的即時班次">
-        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
+        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${isTerminusStop ? `<span class="badge" style="background:var(--border);color:var(--text)">終點站</span>` : ""}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
         <span class="enname pad-count" style="display:block">${esc(s.nameEn)}</span>
         ${fare != null ? `<span class="fareline pad-count" style="display:block">上車 ${fareText(fare, r.route, r.co)}${isChange ? `<span class="mark">分段收費由此站起</span>` : ""}</span>` : ""}
       </button>
@@ -88,21 +90,7 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
   });
   // Update star buttons in-place without rebuilding the entire stop list DOM
   bindFavStars(list, (fav, added, btn) => updateStarButtonVisual(btn, fav, added));
-  list.querySelectorAll("[data-alight]").forEach((b) => {
-    b.addEventListener("click", () => {
-      const [ri, sq] = b.dataset.alight.split("|").map(Number);
-      const rr = store.ROUTES[ri];
-      const st = store.STOPS[rr.stopIdxs[sq - 1]];
-      saveAlightSetting({
-        routeIdx: ri, route: rr.route, co: rr.co, destTc: rr.destTc,
-        alightSeq: sq, alightNameTc: st.nameTc, savedAt: Date.now(),
-      });
-      state.alightJustSet = true;
-      state.alightRouteIdx = ri;
-      state.alightSeqSel = sq;
-      setTab("remind");
-    });
-  });
+  bindAlightButtons(list);
 }
 
 export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel) {
@@ -132,7 +120,9 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     <div class="chips">
       ${reverse ? `<button class="btn2" id="rev">⇅ 往 ${esc(reverse.destTc)}</button>` : ""}
       <button class="btn2" id="mapbtn" aria-expanded="false">在地圖查看路線</button>
+      <button class="btn2" id="neareststopbtn" aria-label="跳去最近我嘅車站">📍 最近車站</button>
     </div>
+    <div id="neareststopmsg"></div>
     <div id="routemap"></div>
     ${etaStatusHtml("etastatus")}
     <ol id="stoplist" style="list-style:none;margin:8px 0;padding:0"></ol>
@@ -145,7 +135,57 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
 
   let partialRetryTimer = null;
   let lastEtaResult = null;
-  registerCleanup(() => { if (partialRetryTimer) clearTimeout(partialRetryTimer); });
+  let activeHighlightSeq = highlightSeq || null;
+  let removeNearestLoc = null;
+  registerCleanup(() => {
+    if (partialRetryTimer) clearTimeout(partialRetryTimer);
+    if (removeNearestLoc) { removeNearestLoc(); removeNearestLoc = null; }
+  });
+
+  const formatDist = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} 公里` : `${Math.round(m)} 米`);
+  const jumpToNearestStop = () => {
+    const msg = document.getElementById("neareststopmsg");
+    const status = getLocStatus();
+    const loc = getUserLoc();
+    if (status === "denied") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status">未有開啟定位，未能搵最近車站。請喺瀏覽器／電話設定允許定位後再試。</p>`;
+      return true;
+    }
+    if (status === "unavailable") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status">此裝置未能提供定位，未能搵最近車站。</p>`;
+      return true;
+    }
+    if (!loc || status !== "ok") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status">正在取得你的位置…</p>`;
+      return false;
+    }
+    const best = findNearestRouteStop(r, loc.lat, loc.lng);
+    if (!best) return true;
+    activeHighlightSeq = best.seq;
+    drawStopList(r, lastEtaResult, activeHighlightSeq, noticesForRoute(r));
+    if (msg) {
+      msg.innerHTML = `<p class="small bold accent" role="status" style="margin:6px 0">📍 最近車站：第 ${best.di + 1} 站「${esc(best.stop.nameTc)}」（約 ${formatDist(best.dist)}）</p>`;
+    }
+    const cardEl = document.getElementById(`route-stop-${best.seq}`);
+    cardEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+    return true;
+  };
+
+  document.getElementById("neareststopbtn")?.addEventListener("click", () => {
+    startLocWatch();
+    if (jumpToNearestStop()) return;
+    if (removeNearestLoc) { removeNearestLoc(); removeNearestLoc = null; }
+    removeNearestLoc = addLocListener(() => {
+      if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) {
+        if (removeNearestLoc) { removeNearestLoc(); removeNearestLoc = null; }
+        return;
+      }
+      if (jumpToNearestStop() && removeNearestLoc) {
+        removeNearestLoc();
+        removeNearestLoc = null;
+      }
+    });
+  });
 
   const loadRouteEtas = async (silent) => {
     const status = document.getElementById("etastatus");
@@ -155,7 +195,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     catch { res = { state: "unavailable", bySeq: new Map() }; }
     if (state.view.name !== "route" || state.view.routeIdx !== r.idx) return;
     lastEtaResult = res;
-    drawStopList(r, res, highlightSeq, noticesForRoute(r));
+    drawStopList(r, res, activeHighlightSeq, noticesForRoute(r));
     if (status) {
       status.textContent =
         res.state === "none"
@@ -216,7 +256,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     });
   });
 
-  try { drawStopList(r, null, highlightSeq, []); } catch (err) { console.error(err); }
+  try { drawStopList(r, null, activeHighlightSeq, []); } catch (err) { console.error(err); }
   loadRouteEtas(false);
   loadBbi().then(() => {
     if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) return;
@@ -271,7 +311,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     const notices = noticesForRoute(r);
     const zone = document.getElementById("routenotices");
     if (zone) zone.innerHTML = notices.map((n) => noticeHtml(n, true)).join("");
-    if (notices.length) drawStopList(r, lastEtaResult, highlightSeq, notices);
+    if (notices.length) drawStopList(r, lastEtaResult, activeHighlightSeq, notices);
   });
   fetchTrafficNews()
     .then((items) => {

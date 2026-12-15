@@ -1,7 +1,7 @@
 import { FAV_KEY, FAV_MAX } from "./constants.js";
 import { lsGet, lsSet } from "./storage.js";
 import { groupRoutesText, store } from "./store.js";
-import { cleanName, esc } from "./utils.js";
+import { cleanName, esc, haversineM } from "./utils.js";
 
 // In-memory cached favourites (fixes thousands of localStorage.getItem + JSON.parse calls inside sort/render loops!)
 let favCache = null;
@@ -41,6 +41,38 @@ export function saveFavourites(next) {
   lsSet(FAV_KEY, JSON.stringify(trimmed));
   invalidateFavouritesCache();
   favCache = trimmed;
+}
+
+export function moveFavourite(index, delta) {
+  const favs = [...loadFavourites()];
+  const target = index + delta;
+  if (index < 0 || index >= favs.length || target < 0 || target >= favs.length) return favs;
+  const [item] = favs.splice(index, 1);
+  favs.splice(target, 0, item);
+  saveFavourites(favs);
+  return favs;
+}
+
+export function favCoordinates(f) {
+  if (!f) return null;
+  if (f.kind === "stop") {
+    const g = resolveFavStop(f);
+    return g ? { lat: g.lat, lng: g.lng } : null;
+  }
+  const target = resolveFavRouteStop(f);
+  const r = target ? store.ROUTES[target.routeIdx] : null;
+  const st = r ? store.STOPS[r.stopIdxs[target.seq - 1]] : null;
+  return st ? { lat: st.lat, lng: st.lng } : null;
+}
+
+export function orderFavouritesByDistance(favs, lat, lng) {
+  return favs
+    .map((fav, origIdx) => {
+      const c = favCoordinates(fav);
+      const dist = c && lat != null && lng != null ? haversineM(lat, lng, c.lat, c.lng) : Infinity;
+      return { fav, origIdx, dist };
+    })
+    .sort((a, b) => a.dist - b.dist || a.origIdx - b.origIdx);
 }
 
 export const favLabel = (f) =>

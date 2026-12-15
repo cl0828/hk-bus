@@ -1,3 +1,4 @@
+import { bindAlightButtons } from "../alight.js";
 import { bbiBadgeHtml, journeyBbiOfPlanOption, netFareOfPlanOption } from "../bbi.js";
 import { LEG_COLORS } from "../constants.js";
 import { bindFareChips, excludedNote, fareChipRowHtml, fareText } from "../fares.js";
@@ -22,7 +23,7 @@ import { firstLastBadges, lastBusCountdownHtml, lastBusMins, peakBanner, peakInp
 import { openBoard, registerCleanup, state, triggerRender } from "../state.js";
 import { groupRoutesText, store } from "../store.js";
 import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
-import { districtRainAt, fetchWeather, getWeatherCache, trafficHtml } from "../weather.js";
+import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 import { renderCustomPlan } from "./custom-plan.js";
 
@@ -145,7 +146,6 @@ function planWeatherHtml() {
       );
     }
   }
-  if (!cards.length) return "";
   if (!getWeatherCache()) {
     fetchWeather()
       .then(() => {
@@ -154,7 +154,9 @@ function planWeatherHtml() {
       })
       .catch(() => {});
   }
-  return `<div aria-label="起點轉車目的地天氣" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
+  const signalHtml = signalBannerHtml(getWeatherCache()?.data);
+  if (!cards.length) return signalHtml;
+  return `${signalHtml}<div aria-label="起點轉車目的地天氣" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">
     ${cards.map((c) => {
       const r = districtRainAt(c.lat, c.lng);
@@ -460,7 +462,7 @@ function bindPlanCards() {
               <span class="dim small">${clockOf(leg.dep)} 上車${leg.basis === "scheduled" ? "（時間表預估）" : ""}</span>
               ${leg.isFirst ? `<span class="badge first">頭班車</span>` : ""}${leg.isLast ? `<span class="badge last">尾班車</span>` : ""}
               ${leg.fare != null ? `<span style="float:right">${fareText(leg.fare, leg.r.route, leg.r.co)}${excludedNote(leg.r.route, leg.r.co) ? ` <span class="small warn-text bold">${excludedNote(leg.r.route, leg.r.co)}</span>` : ""} <span class="dim small">${leg.fareKind === "sectional" ? (leg.fareTapOut ? "分段 · 需落車再拍卡" : "分段") : leg.fareKind === "sectional-estimate" ? "分段估算" : leg.fareKind === "cap" ? "上限估算" : "全程估算"}</span></span>` : ""}
-              <div>${leg.boardGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.boardGroupIdx}">${esc(leg.boardTc)}</button>` : esc(leg.boardTc)} → ${leg.alightGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.alightGroupIdx}">${esc(leg.alightTc)}</button>` : esc(leg.alightTc)} · ${clockOf(leg.arr)} 落車 · ${leg.stopsTravelled} 站</div>
+              <div>${leg.boardGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.boardGroupIdx}">${esc(leg.boardTc)}</button>` : esc(leg.boardTc)} → ${leg.alightGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.alightGroupIdx}">${esc(leg.alightTc)}</button>` : esc(leg.alightTc)} · ${clockOf(leg.arr)} 落車 · ${leg.stopsTravelled} 站${leg.alightSeq ? ` <button type="button" class="btn2 alight-mini" data-alight="${leg.routeIdx}|${leg.alightSeq}" aria-label="設定 ${esc(leg.r.route)} 喺${esc(leg.alightTc)}落車提醒">落車提醒</button>` : ""}</div>
               ${leg.isLast ? `<div class="small bold red-text" role="alert">呢班係 ${esc(leg.r.route)} 今日嘅尾班車，錯過咗就冇車，請預早到站。${lastBusCountdownHtml(leg.dep.toISOString(), true, "開出")}</div>` : ""}
             </div>`).join("")}
         </div>
@@ -472,6 +474,7 @@ function bindPlanCards() {
       if (handle) detailMapHandles.set(idx, handle);
       document.getElementById(`jreset-${idx}`)?.addEventListener("click", () => handle?.refit());
       bindRouteCards(detail, "返回行程規劃");
+      bindAlightButtons(detail);
       detail.querySelectorAll("[data-board]").forEach((bb) =>
         bb.addEventListener("click", () => openBoard(+bb.dataset.board, "返回行程規劃", true)),
       );

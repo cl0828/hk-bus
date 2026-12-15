@@ -682,4 +682,11 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
 .bbi-list { max-height: 240px; overflow-y: auto; margin-top: 6px; }
 .bbi-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; padding: 6px 0; border-bottom: 1px dashed var(--border); font-size: 13px; }
 .bbi-row:last-child { border-bottom: none; }
+.signalbar.severe { border-color: var(--red-border, #e53935); background: var(--red-bg, rgba(229, 57, 53, .14)); }
+.btn2.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.favreorder { display: flex; flex-direction: column; gap: 4px; flex: none; margin-left: 4px; }
+.favreorder button { min-height: 32px; min-width: 34px; padding: 2px 6px; font-size: 14px; font-weight: 800; line-height: 1; }
+.favreorder button:disabled { opacity: .3; }
+.alight-mini { min-height: 28px; padding: 3px 9px; font-size: 12px; margin-left: 6px; vertical-align: middle; }
+
 
