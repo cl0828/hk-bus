@@ -511,25 +511,6 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     partial.push(`九巴路線資料未能更新（${feedReason(e)}，沿用現有九巴路線）`);
   }
 
-  let kmbRouteStops = [];
-  onProgress("下載九巴／龍運站序資料中…");
-  try {
-    const raw = await fetchFeedOpt("九巴站序資料", "https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000);
-    kmbRouteStops = raw?.data || [];
-    if (kmbRouteStops.length < 20000) throw incomplete("九巴站序資料");
-  } catch (e) {
-    kmbRouteStops = [];
-    failures.push(e.message);
-    partial.push(`九巴站序資料未能更新（${feedReason(e)}，沿用現有九巴站序，新增路線方向未加入）`);
-  }
-
-  const kmbSeq = new Map();
-  for (const rs of kmbRouteStops) {
-    const k = `${rs.route}|${rs.bound}|${rs.service_type}`;
-    let list = kmbSeq.get(k);
-    if (!list) { list = []; kmbSeq.set(k, list); }
-    list.push([parseInt(rs.seq, 10) || 0, String(rs.stop)]);
-  }
   const kmbEntries = kmbRoutes.length
     ? kmbRoutes.map((e) => ({
         route: e.route, bound: e.bound, serviceType: e.service_type,
@@ -539,6 +520,49 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     : routes.filter((r) => r[14] === "kmb").map((r) => ({
         route: r[3], bound: r[4], serviceType: r[5], fromFeed: false,
       }));
+
+  let kmbRouteStops = [];
+  onProgress("下載九巴／龍運站序資料中…");
+  try {
+    const raw = await fetchFeedOpt("九巴站序資料", "https://data.etabus.gov.hk/v1/transport/kmb/route-stop", 90000);
+    kmbRouteStops = raw?.data || [];
+    if (kmbRouteStops.length < 20000) throw incomplete("九巴站序資料");
+  } catch (e) {
+    // Fallback when bulk /route-stop is blocked (e.g. HTTP 403 on cloud runner IPs):
+    // query official per-route /v1/transport/kmb/route-stop/{route}/{dir}/{service_type} in parallel.
+    kmbRouteStops = [];
+    if (kmbEntries.length && opts.kmbPerRouteFallback !== false) {
+      onProgress(`九巴整批站序受阻（${feedReason(e)}），改為逐條路線下載站序（${kmbEntries.length} 條）…`);
+      let okCount = 0;
+      await mapLimit(kmbEntries, 20, async (entry) => {
+        const dirWord = entry.bound === "I" ? "inbound" : "outbound";
+        const url = `https://data.etabus.gov.hk/v1/transport/kmb/route-stop/${encodeURIComponent(entry.route)}/${dirWord}/${encodeURIComponent(entry.serviceType)}`;
+        try {
+          const raw = await fetchFeedOpt("九巴單線站序", url, 15000, 1);
+          if (Array.isArray(raw?.data) && raw.data.length >= 2) {
+            for (const rs of raw.data) kmbRouteStops.push(rs);
+            okCount++;
+          }
+        } catch { /* tolerate individual missing route */ }
+      });
+      if (okCount < kmbEntries.length * 0.85) {
+        kmbRouteStops = [];
+        failures.push(e.message);
+        partial.push(`九巴站序資料未能更新（${feedReason(e)}，沿用現有九巴站序，新增路線方向未加入）`);
+      }
+    } else {
+      failures.push(e.message);
+      partial.push(`九巴站序資料未能更新（${feedReason(e)}，沿用現有九巴站序，新增路線方向未加入）`);
+    }
+  }
+
+  const kmbSeq = new Map();
+  for (const rs of kmbRouteStops) {
+    const k = `${rs.route}|${rs.bound}|${rs.service_type}`;
+    let list = kmbSeq.get(k);
+    if (!list) { list = []; kmbSeq.set(k, list); }
+    list.push([parseInt(rs.seq, 10) || 0, String(rs.stop)]);
+  }
   const kmbSeqIds = (e) =>
     (kmbSeq.get(`${e.route}|${e.bound}|${e.serviceType}`) || [])
       .slice()

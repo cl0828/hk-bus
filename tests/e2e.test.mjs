@@ -368,7 +368,8 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.planFromText = "沙田市中心";
       state.planToText = "旺角站";
       state.planMode = "leave";
-      state.planTimeVal = "2026-12-15T09:00";
+      const tomorrowHkt = new Date(Date.now() + 86400000 + 8 * 3600000).toISOString().slice(0, 10);
+      state.planTimeVal = `${tomorrowHkt}T09:00`;
       await runPlan();
       assert.ok(state.planResult && state.planResult.options.length >= 2, "Expected >= 2 journey options");
       assert.ok(appEl.innerHTML.includes("詳情（地圖、每程車費、轉乘、步行）"));

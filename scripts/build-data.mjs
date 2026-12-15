@@ -26,7 +26,10 @@ if (!validDataShape(base)) {
 console.log(`base: data.json builtAt=${base.builtAt} routes=${base.routes.length} stops=${base.stops.length}`);
 
 const result = await rebuildDataFromOfficial(base, (t) => console.log(t), {
-  headers: { "user-agent": "hk-bus-data-builder/4.3 (GitHub Actions; official open data)" },
+  headers: {
+    "user-agent": "hk-bus-data-builder/4.3 (GitHub Actions; official open data)",
+    accept: "application/json",
+  },
   enrichTdXml: true,
   refreshExistingFares: true,
   enrichTdGtfs: true,

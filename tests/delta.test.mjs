@@ -456,4 +456,49 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     assert.ok(lastLeg2Trip, "Expected last 87D bus near 00:30 to be marked isLast");
     assert.equal(lastLeg2Trip.best.leg2.backup, null, "Last bus must not show next morning's 06:00 bus as a backup");
   });
+
+  it("v4.3: KMB bulk route-stop HTTP 403 automatically falls back to per-route KMB route-stop cleanly", async () => {
+    const kmbRoutesInBase = rawData.routes.filter((r) => r[14] === "kmb");
+    const stopKeyByIdx = new Map(rawData.stops.map((s, i) => [i, s[1]]));
+    const seqByUrl = new Map();
+    for (let i = 0; i < rawData.routes.length; i++) {
+      const r = rawData.routes[i];
+      if (r[14] !== "kmb") continue;
+      const dirWord = r[4] === "I" ? "inbound" : "outbound";
+      const k = `/kmb/route-stop/${encodeURIComponent(r[3])}/${dirWord}/${encodeURIComponent(r[5])}`;
+      seqByUrl.set(
+        k,
+        (rawData.routeStops[i] || []).map((si, idx) => ({
+          route: r[3],
+          bound: r[4],
+          service_type: String(r[5]),
+          seq: String(idx + 1),
+          stop: stopKeyByIdx.get(si),
+        })),
+      );
+    }
+    const origFetch = globalThis.fetch;
+    let perRouteHits = 0;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.endsWith("/kmb/route-stop")) return { ok: false, status: 403, json: async () => ({}) };
+      if (u.includes("/kmb/route-stop/")) {
+        perRouteHits++;
+        const pathPart = u.slice(u.indexOf("/kmb/route-stop/"));
+        return { ok: true, status: 200, json: async () => ({ data: seqByUrl.get(pathPart) || [] }) };
+      }
+      if (u.endsWith("/kmb/route")) return { ok: false, status: 500, json: async () => ({}) };
+      if (u.includes("/nlb/route.php")) return { ok: true, status: 200, json: async () => ({ routes: [] }) };
+      if (u.includes("/citybus/route/CTB")) return { ok: true, status: 200, json: async () => ({ data: [] }) };
+      return { ok: false, status: 404, json: async () => ({}) };
+    };
+    try {
+      const res = await rebuildDataFromOfficial(rawData, () => {}, { maxRetries: 0 });
+      assert.ok(perRouteHits >= kmbRoutesInBase.length * 0.9, "Must fall back to per-route KMB route-stop on HTTP 403");
+      assert.ok(res.kmbSeqUpdated >= kmbRoutesInBase.length * 0.9);
+      assert.equal(res.partialNote.includes("九巴站序"), false, "KMB route-stop partial warning must be cleared after per-route fallback");
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
