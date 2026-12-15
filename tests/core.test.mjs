@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { computeBusMarks } from "../src/eta.js";
 import { boardingFare, convertFare, legFare, setFareType, twoDollarExcluded } from "../src/fares.js";
 import { indexNoticesByRoute, matchNoticesForRoute, noticeStatusAt, parseBusNotice, parseNoticePeriod, parseNoticeRoutes, suspendedSeqs } from "../src/notices-parser.js";
-import { extractPhotoEvidence, rankPhotoCandidates } from "../src/photo.js";
+import { extractPhotoEvidence, matchQrStopCandidates, rankPhotoCandidates } from "../src/photo.js";
 import { generateCandidates, legRideMin, nextDepartureFromBands, planCompareRisks, rankPlanOptions, resolveExactEndpoint, transferBuffers } from "../src/planner.js";
 import { findPlaces, searchGroups, searchRoutes } from "../src/search.js";
 import { annotateFirstLast, isPeakAt, normalizeServices, peakInputLabel, serviceHoursSummary } from "../src/services.js";
@@ -198,6 +198,17 @@ describe("Search & photo stop recognition", () => {
     // Stray single digit must not match NLB stop id "1"
     const noisy = rankPhotoCandidates("1 2 6", { lat: 22.408, lng: 114.222, accuracy: 30 });
     assert.equal(noisy.candidates.length, 0);
+
+    // QR Code Stage 0 fast matching (KMB 16-hex stop ID & CTB 6-digit stop ID)
+    const sampleKmbStop = store.STOPS.find((s) => s.co === "KMB" && /^[0-9A-F]{16}$/i.test(s.stopId));
+    const sampleCtbStop = store.STOPS.find((s) => s.co === "CTB" && /^\d{6}$/.test(s.stopId));
+    assert.ok(sampleKmbStop && sampleCtbStop);
+    const qrKmb = matchQrStopCandidates([`https://app.kmb.hk/?stop=${sampleKmbStop.stopId}`]);
+    assert.equal(qrKmb.length, 1);
+    assert.equal(qrKmb[0].strong, true);
+    const qrCtb = matchQrStopCandidates([sampleCtbStop.stopId]);
+    assert.equal(qrCtb.length, 1);
+    assert.equal(qrCtb[0].codeMatch, true);
   });
 });
 

@@ -154,8 +154,52 @@ export function rankPhotoCandidates(text, loc) {
   return { candidates: scored.slice(0, 6), droppedFar, evidence: ev };
 }
 
-// ---- OCR preprocessing variants & UI ----
-function photoVariantCanvas(bmp, { crop = null, maxPx = 1600, invert = false, binarize = false } = {}) {
+// Match bus-stop QR code payloads (KMB 16-hex stop IDs, CTB 6-digit stop IDs, or URLs containing stop/stopId params)
+// directly against store.STOPS -> store.GROUPS in <1 ms (Stage 0 before OCR).
+export function matchQrStopCandidates(qrValues, loc = null) {
+  if (!Array.isArray(qrValues) || !qrValues.length) return [];
+  const { STOPS, groupByStopIdx } = store;
+  const candidateStopIds = new Set();
+  for (const raw of qrValues) {
+    const s = String(raw || "").trim();
+    if (!s) continue;
+    // Direct stop / stopId / bsi query param in operator QR URLs
+    for (const m of s.matchAll(/(?:stop(?:_?id)?|bsi)[=/]([A-Z0-9]{4,20})/gi)) {
+      candidateStopIds.add(m[1].toUpperCase());
+    }
+    // KMB 16-character uppercase hex stop IDs anywhere in QR payload
+    for (const m of s.matchAll(/\b([0-9A-F]{16})\b/gi)) {
+      candidateStopIds.add(m[1].toUpperCase());
+    }
+    // Plain 6-digit CTB stop ID payload
+    if (/^\d{6}$/.test(s)) candidateStopIds.add(s);
+  }
+  if (!candidateStopIds.size) return [];
+
+  const matchedGroups = new Map();
+  for (let i = 0; i < STOPS.length; i++) {
+    const st = STOPS[i];
+    if (!candidateStopIds.has(st.stopId.toUpperCase())) continue;
+    const g = groupByStopIdx.get(i);
+    if (!g || matchedGroups.has(g.idx)) continue;
+    const distM = loc ? Math.round(haversineM(loc.lat, loc.lng, st.lat, st.lng)) : null;
+    matchedGroups.set(g.idx, {
+      g,
+      score: 200,
+      codeMatch: true,
+      nameScore: 0,
+      matchedRoutes: [],
+      distM,
+      reasons: ["QR Code 直接辨識車站"],
+      adjusted: 200 + (distM != null ? 16 * Math.exp(-distM / 300) : 0),
+      strong: true,
+    });
+  }
+  return [...matchedGroups.values()].sort((a, b) => (a.distM ?? 1e9) - (b.distM ?? 1e9));
+}
+
+// ---- Fast staged OCR preprocessing & worker management (Photo 2.0) ----
+function photoVariantCanvas(bmp, { crop = null, maxPx = 1024, invert = false, binarize = false } = {}) {
   const sx = crop ? Math.round(bmp.width * crop.x) : 0;
   const sy = crop ? Math.round(bmp.height * crop.y) : 0;
   const sw = crop ? Math.round(bmp.width * crop.w) : bmp.width;
@@ -207,7 +251,9 @@ function photoVariantCanvas(bmp, { crop = null, maxPx = 1600, invert = false, bi
   return canvas;
 }
 
-let photoOcrWorker = null;
+let tesseractLoadPromise = null;
+let photoEngWorkerPromise = null;
+let photoChiWorkerPromise = null;
 let activeObjectUrl = null;
 
 function revokeActivePhotoUrl() {
@@ -217,16 +263,71 @@ function revokeActivePhotoUrl() {
   }
 }
 
-async function photoOcrRead(canvas, engOnly) {
-  if (!photoOcrWorker) {
-    photoOcrWorker = await window.Tesseract.createWorker(["chi_tra", "eng"]);
+function ensureTesseractLoaded() {
+  if (typeof window.Tesseract !== "undefined") return Promise.resolve();
+  if (!tesseractLoadPromise) {
+    tesseractLoadPromise = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+      s.integrity = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
+      s.crossOrigin = "anonymous";
+      s.onload = resolve;
+      s.onerror = (err) => { tesseractLoadPromise = null; reject(err); };
+      document.head.appendChild(s);
+    });
   }
-  await photoOcrWorker.setParameters({
+  return tesseractLoadPromise;
+}
+
+// Lightweight eng-only worker (~1.8 MB) pre-warmed as soon as user opens 📷 影相搵站.
+function getEngWorker() {
+  if (!photoEngWorkerPromise) {
+    photoEngWorkerPromise = ensureTesseractLoaded()
+      .then(() => window.Tesseract.createWorker("eng"))
+      .catch((err) => { photoEngWorkerPromise = null; throw err; });
+  }
+  return photoEngWorkerPromise;
+}
+
+// Heavy chi_tra+eng worker is lazy-loaded ONLY if fast QR + eng passes don't find a strong match.
+function getChiWorker() {
+  if (!photoChiWorkerPromise) {
+    photoChiWorkerPromise = ensureTesseractLoaded()
+      .then(() => window.Tesseract.createWorker(["chi_tra", "eng"]))
+      .catch((err) => { photoChiWorkerPromise = null; throw err; });
+  }
+  return photoChiWorkerPromise;
+}
+
+async function photoOcrRead(canvas, { lang = "eng", routesOnly = false } = {}) {
+  const worker = lang === "chi" ? await getChiWorker() : await getEngWorker();
+  await worker.setParameters({
     tessedit_pageseg_mode: "11",
-    tessedit_char_whitelist: engOnly ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" : "",
+    tessedit_char_whitelist: routesOnly ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" : "",
   });
-  const { data } = await photoOcrWorker.recognize(canvas);
+  const { data } = await worker.recognize(canvas);
   return data.text || "";
+}
+
+async function detectQrCodes(bmp) {
+  if (typeof window === "undefined" || typeof window.BarcodeDetector !== "function") return [];
+  try {
+    const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+    const hits = await detector.detect(bmp);
+    return (hits || []).map((h) => h.rawValue).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function renderScanningNearby(loc) {
+  const zone = document.getElementById("photonearby");
+  if (!zone || !loc) return;
+  const near = nearestGroups(loc.lat, loc.lng, 150, 4);
+  if (!near.length) return;
+  zone.innerHTML = `<p class="dim small bold" style="margin:12px 0 4px">📍 你附近 150 米內嘅車站（可直接點選，唔使等辨識完成）：</p>`
+    + near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">距離你約 ${Math.round(dist)} 米</span>`)).join("");
+  bindGroupCards(zone, "返回搜尋");
 }
 
 async function handlePhoto(file) {
@@ -240,11 +341,11 @@ async function handlePhoto(file) {
 
   const started = Date.now();
   let cancelled = false;
-  let stageText = "載入文字辨識中…（第一次要下載辨識資料）";
-  out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片"><p class="dim" id="photostatus">${esc(stageText)}</p><button class="btn2" id="photocancel">取消</button>`;
+  let stageText = "快速辨識站牌中…";
+  out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片"><p class="dim" id="photostatus">${esc(stageText)}</p><button class="btn2" id="photocancel">取消</button><div id="photonearby"></div>`;
   const tick = setInterval(() => {
     const s = document.getElementById("photostatus");
-    if (s) s.textContent = `${stageText} 已等 ${Math.round((Date.now() - started) / 1000)} 秒${Date.now() - started > 15000 ? "（讀得耐啲，因為會用唔同方法再讀清楚）" : ""}`;
+    if (s) s.textContent = `${stageText} 已等 ${Math.round((Date.now() - started) / 1000)} 秒`;
   }, 1000);
   registerCleanup(() => { cancelled = true; clearInterval(tick); });
 
@@ -256,56 +357,68 @@ async function handlePhoto(file) {
   });
 
   startLocWatch();
-  const locReady = getUserLoc()
-    ? Promise.resolve(getUserLoc())
+  const existingLoc = getUserLoc();
+  if (existingLoc) renderScanningNearby(existingLoc);
+  const locReady = existingLoc
+    ? Promise.resolve(existingLoc)
     : new Promise((resolve) => {
         if (!navigator.geolocation) return resolve(null);
-        const timer = setTimeout(() => resolve(getUserLoc()), 4000);
+        const timer = setTimeout(() => resolve(getUserLoc()), 2500);
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             clearTimeout(timer);
             const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading, accuracy: pos.coords.accuracy };
             setUserLoc(loc);
+            if (!cancelled) renderScanningNearby(loc);
             resolve(loc);
           },
           () => { clearTimeout(timer); resolve(getUserLoc()); },
-          { enableHighAccuracy: true, maximumAge: 15000, timeout: 4000 },
+          { enableHighAccuracy: true, maximumAge: 15000, timeout: 2500 },
         );
       });
 
   let bmp = null;
   try {
-    if (typeof window.Tesseract === "undefined") {
-      await new Promise((resolve, reject) => {
-        const s = document.createElement("script");
-        s.src = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
-        s.integrity = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
-        s.crossOrigin = "anonymous";
-        s.onload = resolve;
-        s.onerror = reject;
-        document.head.appendChild(s);
-      });
-    }
-    if (cancelled) return;
     bmp = await createImageBitmap(file).catch(() => null);
     if (!bmp) throw new Error("badimage");
+    if (cancelled) return;
+
+    // Stage 0 (<50 ms): Instant QR code scan on bus stop pole
+    const qrValues = await detectQrCodes(bmp);
+    const qrHits = qrValues.length ? matchQrStopCandidates(qrValues, getUserLoc()) : [];
+    if (qrHits.length) {
+      const loc = await locReady;
+      const finalQr = matchQrStopCandidates(qrValues, loc);
+      clearInterval(tick);
+      if (cancelled) return;
+      const secs = ((Date.now() - started) / 1000).toFixed(1);
+      out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片">
+        <p class="dim small">QR Code 辨識完成（${secs} 秒）。</p>
+        <p class="small bold">已配對以下車站：</p>
+        ${finalQr.map(({ g, distM, reasons }) => groupCardHtml(g, `<span class="small accent" style="display:block">${esc(reasons.join(" · "))}${distM != null ? ` · 距離你約 ${distM} 米` : ""}</span>`)).join("")}`;
+      bindGroupCards(out, "返回搜尋");
+      return;
+    }
+
+    // Staged fast OCR: 2 lightweight eng-only 1024px passes first (~1s each), lazy chi_tra only as fallback.
     const centre = { x: 0.08, y: 0.02, w: 0.84, h: 0.82 };
     const passes = [
-      { label: "辨識站牌文字中…", make: () => photoVariantCanvas(bmp, { maxPx: 1600 }), engOnly: false },
-      { label: "放大站牌再讀路線編號中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600 }), engOnly: true },
-      { label: "反色讀彩色路線牌中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600, invert: true }), engOnly: true },
-      { label: "放大站名再讀中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600 }), engOnly: false },
-      { label: "黑白對比再讀中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1600, binarize: true }), engOnly: true },
+      { label: "快速辨識路線編號及英文站名中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024 }), lang: "eng", routesOnly: false },
+      { label: "反色加強辨識彩色路線牌中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024, invert: true }), lang: "eng", routesOnly: true },
+      { label: "進階辨識中文站名中…（首次需載入中文資料）", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024 }), lang: "chi", routesOnly: false },
     ];
     let text = "";
     let ranked = rankPhotoCandidates(text, getUserLoc());
-    for (const pass of passes) {
+    for (let i = 0; i < passes.length; i++) {
+      const pass = passes[i];
       if (cancelled) return;
       stageText = pass.label;
       const status = document.getElementById("photostatus");
       if (status) status.textContent = stageText;
-      text += "\n" + (await photoOcrRead(pass.make(), pass.engOnly));
-      ranked = rankPhotoCandidates(text, getUserLoc());
+      text += "\n" + (await photoOcrRead(pass.make(), { lang: pass.lang, routesOnly: pass.routesOnly }));
+      // Wait for GPS after Pass 1 so nearby GPS + route numbers can exit early without loading heavy chi_tra!
+      const curLoc = i === 0 ? await locReady : (getUserLoc() || await locReady);
+      ranked = rankPhotoCandidates(text, curLoc);
       if (ranked.candidates[0]?.strong) break;
     }
     if (cancelled) return;
@@ -356,10 +469,15 @@ export function renderPhotoSearch(zone, onToggle) {
     zone.innerHTML = "";
     return;
   }
+  // Pre-warm lightweight eng worker & GPS while user aims the camera
+  if (typeof window !== "undefined" && /^https?:$/.test(window.location?.protocol || "")) {
+    getEngWorker().catch(() => {});
+  }
+  startLocWatch();
   zone.innerHTML = `<div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="font-size:16px;margin:0">📷 影相搵站</h2><button type="button" class="accent bold" id="photoclose" aria-label="收起影相搵站">收起 ▴</button></div>
     <div id="photobody">
-      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌，即刻睇呢站班次。影清楚站名同路線編號，避免反光。</p>
+      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌（或站牌 QR Code），即刻睇呢站班次。影清楚路線編號同站名，避免反光。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <div id="photoresult"></div>
     </div>

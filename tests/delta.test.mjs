@@ -11,6 +11,8 @@ import {
   downstreamGroupsForRoutes,
   interchangeCandidatesAfter,
   leg1AlternativeRoutes,
+  pickOverallBestTrip,
+  rankCustomOptions,
 } from "../src/custom-planner.js";
 import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
 import { liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
@@ -344,6 +346,7 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     assert.ok(res.meta.board1?.lat && res.meta.ic1?.lat, "Weather coordinates must be returned in meta");
     assert.ok(res.trips.length > 0);
     assert.equal(res.trips.filter((t) => t.isOverallBest).length, 1, "Exactly one trip should be marked overall best when multi-route Leg 1 is used");
+    assert.equal(res.trips[0].isOverallBest, true, "Overall best trip must always be shown first");
   });
 
   it("v4.3: Automated TD Fare Refresh updates changed fares (ROUTE_BUS.xml) and sectional fares/schedules (TD GTFS)", () => {
@@ -500,5 +503,53 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it("v4.4: Custom Transfer Planner prefers comfortable >=3 min transfer within 5 min arrival window and labels win reason", () => {
+    const t0 = Date.parse("2026-12-15T14:00:00Z");
+    const tightFast = {
+      leg2: { tight: true, waitMin: 2 },
+      leg3: null,
+      late: false,
+      sortKeyMs: t0,
+      totalWaitMin: 2,
+      totalFare: 28.5,
+    };
+    const safeNear = {
+      leg2: { tight: false, waitMin: 5 },
+      leg3: null,
+      late: false,
+      sortKeyMs: t0 + 3 * 60000, // 3 min later, within 5 min comfort window
+      totalWaitMin: 5,
+      totalFare: 28.5,
+    };
+    const safeMuchSlower = {
+      leg2: { tight: false, waitMin: 12 },
+      leg3: null,
+      late: false,
+      sortKeyMs: t0 + 12 * 60000, // 12 min later, outside 5 min comfort window
+      totalWaitMin: 12,
+      totalFare: 28.5,
+    };
+
+    const rankedNear = rankCustomOptions([tightFast, safeNear]);
+    assert.equal(rankedNear[0], safeNear, "Comfortable transfer within 5 min must beat tight transfer");
+
+    const rankedFar = rankCustomOptions([tightFast, safeMuchSlower]);
+    assert.equal(rankedFar[0], tightFast, "Genuinely much faster tight transfer (>5 min faster) must still win");
+
+    const { winner: w1, reason: r1 } = pickOverallBestTrip([
+      { dep1: new Date(t0 - 20 * 60000), best: tightFast },
+      { dep1: new Date(t0 - 18 * 60000), best: safeNear },
+    ]);
+    assert.equal(w1.best, safeNear);
+    assert.equal(r1, "穩陣接駁");
+
+    const { winner: w2, reason: r2 } = pickOverallBestTrip([
+      { dep1: new Date(t0 - 20 * 60000), best: tightFast },
+      { dep1: new Date(t0 - 18 * 60000), best: safeMuchSlower },
+    ]);
+    assert.equal(w2.best, tightFast);
+    assert.equal(r2, "最快");
   });
 });

@@ -1,11 +1,13 @@
 name: Update TD traffic notices
 
-# Every 4 hours (offset at :23 to avoid top-of-hour GitHub Actions load) + manual trigger.
+# Every hour (offset at :23 to avoid top-of-hour GitHub Actions load) + manual trigger.
 # Pre-fetches and parses official Transport Department (td.gov.hk) bus notices
 # into notices.json so mobile browsers make 1 tiny same-origin request instead of 100+.
+# build-notices.mjs skips rewriting notices.json when notice content is unchanged (<4h),
+# keeping git history clean while catching new TD notices within an hour.
 on:
   schedule:
-    - cron: "23 */4 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:

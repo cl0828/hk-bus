@@ -51,6 +51,7 @@ export const state = {
     leg3RouteIdxs: [],
     leg3Query: "",
     alightGroupIdx: null,
+    collapsed: false,
     mode: "now",
     timeVal: "",
     result: null,

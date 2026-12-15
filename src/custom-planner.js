@@ -4,10 +4,12 @@
 // ETAs / timetables across all selected combinations and highlights the best match.
 import { liveEtasAtStop } from "./eta.js";
 import { legFare } from "./fares.js";
+import { loadNotices, noticesForRoute } from "./notices.js";
 import { legRideMin, nextDepartureFromBands } from "./planner.js";
 import { firstLastForEta } from "./services.js";
 import { effTotalStops, nearbyGroupsOf, store } from "./store.js";
 import { flat, haversineM, mapLimit, parseHktDateTimeLocal } from "./utils.js";
+import { fetchTrafficNews, trafficForStops } from "./weather.js";
 
 export const MAX_CUSTOM_LEG_ROUTES = 5;
 
@@ -303,6 +305,59 @@ function buildDepartureLookup(nowMs, liveMap) {
   };
 }
 
+const COMFORT_WINDOW_MS = 5 * 60000;
+
+export function isTightCustomOption(opt) {
+  return Boolean(opt?.leg2?.tight || opt?.leg3?.tight);
+}
+
+// Rank connecting options for a single Leg 1 departure:
+// Prefer on-time options; prefer comfortable transfers (>=3 min buffer) over tight (<3 min)
+// when arrival times are within 5 minutes; break ties by arrival time, wait time, then fare.
+export function rankCustomOptions(options) {
+  if (!options || options.length <= 1) return options || [];
+  const onTime = options.filter((o) => !o.late);
+  const pool = onTime.length ? onTime : options;
+  const earliestMs = Math.min(...pool.map((o) => o.sortKeyMs));
+  return [...options].sort((a, b) => {
+    if (Boolean(a.late) !== Boolean(b.late)) return Number(a.late) - Number(b.late);
+    const aTight = isTightCustomOption(a);
+    const bTight = isTightCustomOption(b);
+    const aSafeNear = !aTight && a.sortKeyMs <= earliestMs + COMFORT_WINDOW_MS;
+    const bSafeNear = !bTight && b.sortKeyMs <= earliestMs + COMFORT_WINDOW_MS;
+    if (aSafeNear !== bSafeNear) return aSafeNear ? -1 : 1;
+    return (
+      a.sortKeyMs - b.sortKeyMs
+      || a.totalWaitMin - b.totalWaitMin
+      || (a.totalFare ?? Infinity) - (b.totalFare ?? Infinity)
+    );
+  });
+}
+
+// Pick the overall best trip across all evaluated Leg 1 departures & return { winner, reason }.
+export function pickOverallBestTrip(validTrips) {
+  if (!validTrips || !validTrips.length) return { winner: null, reason: "" };
+  const byFastest = [...validTrips].sort(
+    (a, b) =>
+      Number(a.best.late) - Number(b.best.late)
+      || a.best.sortKeyMs - b.best.sortKeyMs
+      || a.best.totalWaitMin - b.best.totalWaitMin
+      || (a.best.totalFare ?? Infinity) - (b.best.totalFare ?? Infinity)
+      || a.dep1.getTime() - b.dep1.getTime(),
+  );
+  const fastest = byFastest[0];
+  if (isTightCustomOption(fastest.best)) {
+    const safeNear = byFastest.filter(
+      (t) =>
+        Boolean(t.best.late) === Boolean(fastest.best.late)
+        && !isTightCustomOption(t.best)
+        && t.best.sortKeyMs <= fastest.best.sortKeyMs + COMFORT_WINDOW_MS,
+    );
+    if (safeNear.length) return { winner: safeNear[0], reason: "穩陣接駁" };
+  }
+  return { winner: fastest, reason: "最快" };
+}
+
 export async function computeCustomTransfer(cfg) {
   const { ROUTES, STOPS, GROUPS } = store;
   const now = new Date();
@@ -392,10 +447,12 @@ export async function computeCustomTransfer(cfg) {
 
   if (useLeg3 && !leg3Specs.length) return { error: "所選第 3 程路線未能喺第 2 個轉車站上車。" };
 
-  // Pre-fetch live ETAs once for every involved (route, boardingStop) in parallel when near-term
+  // Pre-fetch live ETAs, live 60s TD traffic alerts, and TD stop notices in parallel
   const planRefMs = target ? target.getTime() : nowMs;
   const nearTerm = planRefMs >= nowMs - 30 * 60000 && planRefMs <= nowMs + 150 * 60000;
   const liveMap = new Map();
+  const trafficPromise = nearTerm ? fetchTrafficNews().catch(() => []) : Promise.resolve([]);
+  const noticesPromise = loadNotices().catch(() => null);
   if (nearTerm) {
     const jobs = [
       ...leg1Specs.map((s) => ({ r: s.r, stopIdx: s.boardStopIdx })),
@@ -407,6 +464,31 @@ export async function computeCustomTransfer(cfg) {
       const res = await liveEtasAtStop(r, STOPS[stopIdx]);
       liveMap.set(`${r.idx}|${stopIdx}`, res);
     });
+  }
+  const [trafficItems] = await Promise.all([trafficPromise, noticesPromise]);
+
+  // Match live TD traffic alerts & stop notices affecting the selected stops and routes
+  const stopNamesForAlerts = [
+    ...new Set([
+      ...leg1Specs.map((s) => s.boardNameTc),
+      ic1Group.nameTc,
+      ...(ic2Group ? [ic2Group.nameTc] : []),
+      ...(finalAlightGroup ? [finalAlightGroup.nameTc] : []),
+    ]),
+  ];
+  const trafficAlerts = nearTerm ? trafficForStops(trafficItems || [], stopNamesForAlerts).slice(0, 3) : [];
+  const involvedRoutes = [...new Map([...leg1Specs, ...leg2Specs, ...leg3Specs].map((s) => [s.r.idx, s.r])).values()];
+  const noticeSeen = new Set();
+  const noticeWarnings = [];
+  for (const r of involvedRoutes) {
+    for (const n of noticesForRoute(r, planRefMs)) {
+      const key = `${n.url || n.id || ""}|${n.titleTc || ""}`;
+      if (noticeSeen.has(key)) continue;
+      noticeSeen.add(key);
+      noticeWarnings.push(n);
+      if (noticeWarnings.length >= 4) break;
+    }
+    if (noticeWarnings.length >= 4) break;
   }
 
   const lookupDeps = buildDepartureLookup(nowMs, liveMap);
@@ -539,7 +621,7 @@ export async function computeCustomTransfer(cfg) {
       }
     }
 
-    options.sort((a, b) => Number(a.late) - Number(b.late) || a.sortKeyMs - b.sortKeyMs || a.totalWaitMin - b.totalWaitMin);
+    const rankedOptions = rankCustomOptions(options);
     allTrips.push({
       r1: curR1,
       board1NameTc: s1.boardNameTc,
@@ -552,9 +634,10 @@ export async function computeCustomTransfer(cfg) {
       ride1,
       arr1,
       fare1,
-      best: options[0] || null,
-      alternatives: options.slice(1, 5),
+      best: rankedOptions[0] || null,
+      alternatives: rankedOptions.slice(1, 5),
       isOverallBest: false,
+      overallBestReason: "",
     });
   }
 
@@ -563,16 +646,10 @@ export async function computeCustomTransfer(cfg) {
   let trips = allTrips;
   const maxTrips = leg1Specs.length > 1 ? 4 : 3;
   const validTrips = allTrips.filter((t) => t.best);
-  let winner = null;
-  if (validTrips.length) {
-    winner = [...validTrips].sort(
-      (a, b) =>
-        Number(a.best.late) - Number(b.best.late)
-        || a.best.sortKeyMs - b.best.sortKeyMs
-        || a.best.totalWaitMin - b.best.totalWaitMin
-        || a.dep1.getTime() - b.dep1.getTime(),
-    )[0];
-    if (leg1Specs.length > 1) winner.isOverallBest = true;
+  const { winner, reason } = pickOverallBestTrip(validTrips);
+  if (winner && (leg1Specs.length > 1 || winner !== validTrips[0])) {
+    winner.isOverallBest = true;
+    winner.overallBestReason = reason;
   }
   if (allTrips.length > maxTrips) {
     const picked = allTrips.slice(0, maxTrips);
@@ -582,10 +659,16 @@ export async function computeCustomTransfer(cfg) {
     }
     trips = picked;
   }
+  // Always surface the overall best plan first at the top, followed by remaining departures in chronological order
+  if (winner && trips.includes(winner) && trips[0] !== winner) {
+    trips = [winner, ...trips.filter((t) => t !== winner)];
+  }
 
   return {
     error: null,
     trips,
+    trafficAlerts,
+    noticeWarnings,
     evaluatedAt: Date.now(),
     meta,
   };

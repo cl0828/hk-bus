@@ -244,7 +244,7 @@ describe("E2E Smoke Test 1: Static Asset, MIME & Range Delivery", () => {
   it("supports HTTP 206 Range probe on index.html for current version update prompt", () => {
     const res = serveStatic("/", "bytes=0-4096");
     assert.equal(res.status, 206);
-    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.3"'));
+    assert.ok(res.body.toString("utf8").includes('name="hkbus-version" content="v4.4"'));
   });
 });
 
@@ -309,7 +309,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.view = { name: "home" };
       doRender();
       assert.ok(appEl.innerHTML.includes("香港巴士路線及到站時間"));
-      assert.ok(appEl.innerHTML.includes("版本 v4.3 · 2026-12-14"));
+      assert.ok(appEl.innerHTML.includes("版本 v4.4 · 2026-12-15"));
 
       // Toggle photo & nearby buttons on sticky bar
       document.getElementById("photobtn").click();
@@ -394,9 +394,18 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
         state.customPlan.leg1BoardSeq = 1;
         const tateStopIdx = r89c.stopIdxs.find((si) => store.STOPS[si].nameTc.includes("大老山隧道"));
         if (tateStopIdx != null) state.customPlan.interchange1GroupIdx = store.groupByStopIdx.get(tateStopIdx)?.idx ?? null;
+        const r89d = store.ROUTES.find((r) => r.route === "89D" && r.bound === "O" && r.serviceType === 1);
+        if (r89d) state.customPlan.leg2RouteIdxs = [r89d.idx];
+        state.customPlan.collapsed = false;
         doRender();
         assert.ok(appEl.innerHTML.includes("沿途天氣（天文台地區雨量）"), "Custom Transfer Planner must render 沿途天氣 cards");
         assert.ok(appEl.innerHTML.includes("第 1 程候選路線"), "Custom Transfer Planner must support multi-route Leg 1");
+        assert.ok(appEl.innerHTML.includes("收起設定"), "Ready Custom Transfer Planner must offer collapse setup button");
+        state.customPlan.collapsed = true;
+        doRender();
+        assert.ok(appEl.innerHTML.includes("修改設定"), "Collapsed Custom Transfer Planner must show ✎ 修改設定 button");
+        assert.equal(appEl.innerHTML.includes("1. 第 1 程候選路線及上車站"), false, "Collapsed mode must hide full setup cards");
+        state.customPlan.collapsed = false;
       }
       state.planSubMode = "auto";
 
@@ -419,7 +428,7 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       state.tab = "about";
       state.view = { name: "home" };
       doRender();
-      assert.ok(appEl.innerHTML.includes("v4.3"));
+      assert.ok(appEl.innerHTML.includes("v4.4"));
       assert.equal(appEl.innerHTML.includes("v3.8："), false, "Changelog bullets should be removed from About");
       assert.equal(appEl.innerHTML.includes("嶼巴冇即時到站時間"), false, "Outdated NLB disclaimer should be removed");
 

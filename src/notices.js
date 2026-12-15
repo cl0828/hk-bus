@@ -9,8 +9,8 @@ import { esc } from "./utils.js";
 
 export { suspendedSeqs };
 
-const NOTICE_CACHE_MS = 3 * 3600 * 1000;
-const STATIC_NOTICE_MAX_AGE_MS = 6 * 3600 * 1000;
+const NOTICE_CACHE_MS = 30 * 60 * 1000;
+const STATIC_NOTICE_MAX_AGE_MS = 5 * 3600 * 1000;
 
 let noticesData = null; // { notices, byRoute: Map, available, fetchedAt }
 let noticesPromise = null;

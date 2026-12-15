@@ -8,13 +8,14 @@ import {
   MAX_CUSTOM_LEG_ROUTES,
 } from "../custom-planner.js";
 import { bindFareChips, convertFare, fareChipRowHtml } from "../fares.js";
+import { noticeHtml } from "../notices.js";
 import { defaultPlanTime } from "../planner.js";
 import { bindLiveSearch, bindRouteCards, searchFieldHtml, searchRoutes } from "../search.js";
 import { peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
 import { setRefreshTimer, state, triggerRender } from "../state.js";
 import { store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, parseHktDateTimeLocal } from "../utils.js";
-import { districtRainAt, fetchWeather, getWeatherCache } from "../weather.js";
+import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
+import { districtRainAt, fetchWeather, getWeatherCache, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 function basisTag(basis) {
@@ -72,19 +73,16 @@ function customWeatherHtml() {
     </div><p class="dim small">雨量係天文台地區數據，唔係逐個車站；轉車時可參考轉車站雨勢。</p></div>`;
 }
 
-function customTripCardHtml(trip, idx, meta, nowMs) {
+function customTripCardHtml(trip, meta) {
   const r1 = trip.r1 || meta.r1;
   const board1NameTc = trip.board1NameTc || meta.board1NameTc;
   const best = trip.best;
-  const countTxt = trip.dep1.getTime() >= nowMs - 60000 && trip.dep1.getTime() <= nowMs + 150 * 60000
-    ? countdownText(trip.dep1.toISOString(), nowMs)
-    : null;
 
   if (!best) {
     return `<div class="card">
+      ${trip.isLast1 ? `<div style="margin-bottom:4px"><span class="tag red">尾班車 · 錯過就冇車</span></div>` : ""}
       <div class="planhead">
         <span class="times"><span class="routeno" style="font-size:20px">${esc(r1.route)}</span> ${clockOf(trip.dep1)} 開出</span>
-        ${countTxt ? `<span class="accent bold">${esc(countTxt)}</span>` : ""}
       </div>
       <p class="dim small" style="margin:4px 0">${esc(board1NameTc)} 上車（${basisTag(trip.basis1)}）${trip.board1WalkM > 0 ? ` · 步行約 ${trip.board1WalkM} 米` : ""} → 預計 ${clockOf(trip.arr1)} 到「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）</p>
       <p class="small warn-text bold" style="margin:6px 0 0">到達「${esc(meta.ic1NameTc)}」後 2 小時內暫無已選路線可接駁（可能已過尾班車或當日無服務）。</p>
@@ -105,14 +103,24 @@ function customTripCardHtml(trip, idx, meta, nowMs) {
         : `<span class="tag green">第 2 次轉車等約 ${best.leg3.waitMin} 分鐘</span>`)
     : "";
 
+  const topTags = [];
+  if (trip.isOverallBest) {
+    topTags.push(`<span class="tag accent">🏆 整體最佳${trip.overallBestReason ? ` · ${esc(trip.overallBestReason)}` : ""}</span>`);
+  }
+  if (trip.isLast1) topTags.push(`<span class="tag red">尾班車 · 錯過就冇車</span>`);
+  if (best.late) topTags.push(`<span class="tag red">未能準時到達</span>`);
+
+  const backupLineHtml = (leg) => {
+    if (leg.isLast) {
+      return `<div class="small red-text bold" style="margin-top:3px">⚠️ 此班為尾班車，此路線今日已無下一班車</div>`;
+    }
+    if (!leg.backup) return "";
+    const diffMin = Math.max(1, Math.round((leg.backup.dep.getTime() - leg.dep.getTime()) / 60000));
+    return `<div class="dim small" style="margin-top:3px">後備下一班 ${esc(leg.r.route)}：${clockOf(leg.backup.dep)} 開出（遲 ${diffMin} 分鐘${leg.backup.isLast ? " · 尾班車" : ""}）</div>`;
+  };
+
   return `<div class="card">
-    <div style="margin-bottom:4px">
-      ${trip.isOverallBest ? `<span class="tag accent">🏆 整體最佳</span>` : ""}
-      <span class="tag ${trip.isOverallBest ? "" : "accent"}">第 ${idx + 1} 班 · ${esc(r1.route)}</span>
-      ${countTxt ? `<span class="tag">${esc(countTxt)}</span>` : ""}
-      ${trip.isLast1 ? `<span class="tag red">尾班車 · 錯過就冇車</span>` : ""}
-      ${best.late ? `<span class="tag red">未能準時到達</span>` : ""}
-    </div>
+    ${topTags.length ? `<div style="margin-bottom:4px">${topTags.join("")}</div>` : ""}
     <div class="planhead">
       <span class="times">${clockOf(trip.dep1)}${best.arrFinal ? ` → ${clockOf(best.arrFinal)}` : ""}</span>
       ${fareVal != null ? `<span class="fare">$${fareVal.toFixed(1)}</span>` : ""}
@@ -133,12 +141,8 @@ function customTripCardHtml(trip, idx, meta, nowMs) {
           <span class="dim small">（${basisTag(best.leg2.basis)}${best.leg2.rmk ? ` · ${esc(best.leg2.rmk)}` : ""}）</span>
         </div>
         <div style="margin-top:4px">${leg2WaitBadge}${best.leg2.isLast ? `<span class="tag red">尾班車 · 錯過就冇車</span>` : ""}${best.leg2.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg2.walkM} 米（${best.leg2.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
+        ${backupLineHtml(best.leg2)}
         <div class="dim small" style="margin-top:3px">往 ${esc(best.leg2.r.destTc)}${best.leg2.arr ? ` · 預計 ${clockOf(best.leg2.arr)} 到「${esc(meta.ic2NameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : best.arrFinal && !best.leg3 ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg2.rideMin} 分鐘）` : ""}</div>
-        ${best.leg2.isLast
-          ? `<div class="small red-text bold" style="margin-top:2px">⚠️ 此班為尾班車，此路線今日已無下一班車</div>`
-          : best.leg2.backup
-            ? `<div class="dim small">後備下一班 ${esc(best.leg2.r.route)}：${clockOf(best.leg2.backup.dep)}（+${Math.max(1, Math.round((best.leg2.backup.dep.getTime() - best.leg2.dep.getTime()) / 60000))} 分鐘${best.leg2.backup.isLast ? " · 尾班車" : ""}）</div>`
-            : ""}
       </div>
       ${best.leg3 ? `<div class="leg" style="margin:8px 0 2px;border-left-color:#38bdf8">
         <div>
@@ -147,12 +151,8 @@ function customTripCardHtml(trip, idx, meta, nowMs) {
           <span class="dim small">（${basisTag(best.leg3.basis)}${best.leg3.rmk ? ` · ${esc(best.leg3.rmk)}` : ""}）</span>
         </div>
         <div style="margin-top:4px">${leg3WaitBadge}${best.leg3.isLast ? `<span class="tag red">尾班車 · 錯過就冇車</span>` : ""}${best.leg3.walkM > 0 ? `<span class="tag">🚶 步行轉乘約 ${best.leg3.walkM} 米（${best.leg3.walkMin} 分鐘）</span>` : `<span class="tag">同站轉車</span>`}</div>
+        ${backupLineHtml(best.leg3)}
         <div class="dim small" style="margin-top:3px">往 ${esc(best.leg3.r.destTc)}${best.arrFinal ? ` · 預計 ${clockOf(best.arrFinal)} 到「${esc(meta.finalAlightNameTc)}」（車程約 ${best.leg3.rideMin} 分鐘）` : ""}</div>
-        ${best.leg3.isLast
-          ? `<div class="small red-text bold" style="margin-top:2px">⚠️ 此班為尾班車，此路線今日已無下一班車</div>`
-          : best.leg3.backup
-            ? `<div class="dim small">後備下一班 ${esc(best.leg3.r.route)}：${clockOf(best.leg3.backup.dep)}（+${Math.max(1, Math.round((best.leg3.backup.dep.getTime() - best.leg3.dep.getTime()) / 60000))} 分鐘${best.leg3.backup.isLast ? " · 尾班車" : ""}）</div>`
-            : ""}
       </div>` : ""}
       ${best.totalMin != null ? `<p class="small bold" style="margin:6px 0 0">全程合共約 ${best.totalMin} 分鐘（轉車總計等約 ${best.totalWaitMin} 分鐘）</p>` : ""}
       ${best.bbiNote ? `<p class="dim small" style="margin:4px 0 0">同公司轉乘可能享有巴士轉乘優惠（BBI），實際折扣以營辦商公布為準。</p>` : ""}
@@ -184,14 +184,15 @@ function customResultsHtml() {
   if (!cp.result) return "";
   if (cp.result.error) return `<p class="err" role="alert">${esc(cp.result.error)}</p>`;
   if (cp.result.messageTc) return `<p class="card bold" role="status">${esc(cp.result.messageTc)}</p>`;
-  const nowMs = Date.now();
   return `
     ${fareChipRowHtml()}
+    ${cp.result.trafficAlerts?.length ? trafficHtml(cp.result.trafficAlerts) : ""}
+    ${cp.result.noticeWarnings?.length ? cp.result.noticeWarnings.map((n) => noticeHtml(n, true)).join("") : ""}
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0">
       <span class="dim small">已計算（${clockOf(new Date(cp.result.evaluatedAt))}）${cp.mode === "now" ? " · 每 30 秒自動更新" : ""}</span>
       <button type="button" class="refreshbtn" id="customrefresh" aria-label="重新計算轉車班次">↻ 重新整理</button>
     </div>
-    ${cp.result.trips.map((t, i) => customTripCardHtml(t, i, cp.result.meta, nowMs)).join("")}
+    ${cp.result.trips.map((t) => customTripCardHtml(t, cp.result.meta)).join("")}
     <p class="dim small">車程時間按運輸署資料及站距估算（繁忙時段調高約 18%），接駁班次優先採用即時到站時間，較後時段以時間表估算。</p>`;
 }
 
@@ -330,16 +331,22 @@ export function renderCustomPlan($app, subModeToggleHtml) {
     }
   }
 
+  const isReady = Boolean(
+    r1
+    && cp.leg1BoardSeq
+    && ic1Group
+    && leg2Routes.length
+    && (!cp.useLeg3 || (ic2Group && leg3Routes.length)),
+  );
+  if (!isReady) cp.collapsed = false;
+  const timeModeSummary = cp.mode === "now"
+    ? "現在出發"
+    : `${cp.mode === "leave" ? "出發時間" : "到達時間"} ${String(cp.timeVal || "").replace("T", " ")}`;
+
   const peakLabel = cp.mode === "now" ? null : peakInputLabel(cp.timeVal);
   const peakHeading = peakLabel ? `${cp.mode === "leave" ? "出發時間" : "到達時間"} ${peakLabel} 屬繁忙時段` : null;
 
-  $app.innerHTML = `
-    ${peakNowBanner()}
-    ${subModeToggleHtml}
-    <h2>自訂轉車時間計算</h2>
-    <p class="dim small">自選第 1／2／3 程候選路線（每程最多揀 ${MAX_CUSTOM_LEG_ROUTES} 條）同轉車站，系統會自動比較所有組合嘅即時班次，話你知搭邊班車、轉車等幾耐。</p>
-    ${crumbParts.length ? `<div class="custom-crumb" aria-label="已選轉車步驟">${crumbParts.join(` <span class="dim">→</span> `)}</div>` : ""}
-
+  const setupCardsHtml = `
     <div class="card">
       <div class="dim small bold">1. 第 1 程候選路線及上車站${r1 ? `（已選 ${1 + leg1Extras.length}/${MAX_CUSTOM_LEG_ROUTES}）` : ""}</div>
       ${r1 ? `
@@ -428,6 +435,27 @@ export function renderCustomPlan($app, subModeToggleHtml) {
         `<button data-ctimemode="${m}" class="${cp.mode === m ? "on" : ""}" aria-pressed="${cp.mode === m}">${label}</button>`).join("")}
     </div>
     ${cp.mode !== "now" ? `<input type="datetime-local" id="c-plantime" value="${esc(cp.timeVal)}" aria-label="${cp.mode === "leave" ? "出發時間" : "到達時間"}">` : ""}
+    ${isReady ? `<div style="text-align:right;margin:4px 0 2px"><button type="button" class="btn2 accent" data-togglecollapse="1">▲ 收起設定，集中睇班次</button></div>` : ""}`;
+
+  $app.innerHTML = `
+    ${peakNowBanner()}
+    ${subModeToggleHtml}
+    <h2>自訂轉車時間計算</h2>
+    ${cp.collapsed ? `
+      <div class="card" style="border:1px solid var(--accent);padding:12px 14px">
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
+          <div style="flex:1;min-width:0">
+            <div class="small" style="line-height:1.55">${crumbParts.join(` <span class="dim">→</span> `)}</div>
+            <div class="dim small" style="margin-top:4px">${esc(store.STOPS[r1.stopIdxs[cp.leg1BoardSeq - 1]].nameTc)} 上車 · ${esc(timeModeSummary)}</div>
+          </div>
+          <button type="button" class="btn2 accent" data-togglecollapse="1" style="flex:none">✎ 修改設定</button>
+        </div>
+      </div>
+    ` : `
+      <p class="dim small">自選第 1／2／3 程候選路線（每程最多揀 ${MAX_CUSTOM_LEG_ROUTES} 條）同轉車站，系統會自動比較所有組合嘅即時班次，話你知搭邊班車、轉車等幾耐。</p>
+      ${crumbParts.length ? `<div class="custom-crumb" aria-label="已選轉車步驟"><div style="flex:1;min-width:0">${crumbParts.join(` <span class="dim">→</span> `)}</div>${isReady ? `<button type="button" class="accent bold small" data-togglecollapse="1" style="min-height:32px;padding:0 6px;flex:none">▲ 收起</button>` : ""}</div>` : ""}
+      ${setupCardsHtml}
+    `}
     ${peakHeading ? peakBanner(peakHeading, true) : ""}
 
     <div id="customweather">${customWeatherHtml()}</div>
@@ -646,6 +674,14 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   document.getElementById("c-plantime")?.addEventListener("change", (e) => {
     cp.timeVal = e.target.value;
     runCustomPlan(false);
+  });
+
+  // Collapse / expand setup panel
+  $app.querySelectorAll("[data-togglecollapse]").forEach((b) => {
+    b.addEventListener("click", () => {
+      cp.collapsed = !cp.collapsed;
+      triggerRender({ scrollTop: true });
+    });
   });
 
   bindFareChips(() => updateCustomResultsZone());
