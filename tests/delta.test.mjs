@@ -17,13 +17,14 @@ import {
   rankCustomOptions,
 } from "../src/custom-planner.js";
 import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
-import { liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
+import { clocksHtml, liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
 import { boardingFare, fareStagesPrice } from "../src/fares.js";
 import { loadFavourites, moveFavourite, orderFavouritesByDistance, saveFavourites } from "../src/favourites.js";
 import { noticeHtml } from "../src/notices.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
-import { generateCandidates, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
+import { generateCandidates, gpsEndpoint, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
+import { isStopServiceEnded, stopServiceStatus } from "../src/services.js";
 import { findNearestRouteStop, initStore, store } from "../src/store.js";
 import { shouldAdoptServerData } from "../src/updater.js";
 import { cleanName, fold, parseHktDateTimeLocal, validDataShape } from "../src/utils.js";
@@ -697,5 +698,41 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     const html = readFileSync(join(ROOT, "index.html"), "utf8");
     assert.ok(html.includes('integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="'));
     assert.ok(html.includes('integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="'));
+  });
+
+  it("v4.7: GPS origin endpoint works with journey planner candidate generation", () => {
+    // Near Tsim Sha Tsui Star Ferry / Haiphong Road
+    const ep = gpsEndpoint(22.2974, 114.1722);
+    assert.ok(ep && ep.type === "place" && ep.place.id === "__gps__");
+    assert.equal(ep.place.nameTc, "我的目前位置");
+    assert.ok(ep.place.nameEn.includes("近「"), "GPS endpoint should display nearest bus stop hint");
+    const dest = resolveExactEndpoint("沙田市中心");
+    assert.ok(dest);
+    const cands = generateCandidates(ep, dest);
+    assert.ok(Array.isArray(cands) && cands.length > 0, "GPS origin must generate valid bus route candidates");
+
+    // Deduplicate redundant '最後班次' remark when [尾班車] badge is already rendered
+    const r87c = store.ROUTES.find((r) => r.route === "87C") || store.ROUTES[0];
+    const htmlLast = clocksHtml([{ eta: "2026-12-16T22:32:00+08:00", rmk: "最後班次" }], r87c, 3);
+    assert.ok(htmlLast.includes("尾班車") && !htmlLast.includes("最後班次"), "Redundant 最後班次 remark should be hidden when 尾班車 badge is shown");
+    const htmlCombo = clocksHtml([{ eta: "2026-12-16T22:32:00+08:00", rmk: "原定班次 · 最後班次" }], r87c, 3);
+    assert.ok(htmlCombo.includes("原定班次") && htmlCombo.includes("尾班車") && !htmlCombo.includes("最後班次"));
+
+    // Service-hour validation (split AM/PM peak windows, before first bus, during ride, after last bus)
+    const mockPeakRoute = {
+      stopIdxs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+      journeyMin: 60,
+      services: [
+        { days: "1111100", first: 450, last: 510, specialLast: null }, // AM 07:30-08:30
+        { days: "1111100", first: 1050, last: 1110, specialLast: null }, // PM 17:30-18:30
+      ],
+    };
+    assert.equal(stopServiceStatus(mockPeakRoute, 5, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 6 * 60 }), "not_started", "Before AM first bus");
+    assert.equal(stopServiceStatus(mockPeakRoute, 5, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 7 * 60 + 20 }), "active", "Within 20m pre-departure window");
+    assert.equal(stopServiceStatus(mockPeakRoute, 5, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 13 * 60 }), "not_started", "Between AM and PM peak windows");
+    assert.equal(stopServiceStatus(mockPeakRoute, 2, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 19 * 60 + 10 }), "ended", "After PM last bus at early stop");
+    assert.equal(stopServiceStatus(mockPeakRoute, 10, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 19 * 60 + 10 }), "active", "Terminus still reachable on PM last bus");
+    assert.equal(stopServiceStatus(mockPeakRoute, 5, { ymd: "2026-12-20", serviceDay: 6, weekdayMon0: 6, minutes: 8 * 60 }), "no_service", "Sunday no service for weekday-only route");
+    assert.equal(isStopServiceEnded(mockPeakRoute, 5, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 13 * 60 }), true);
   });
 });

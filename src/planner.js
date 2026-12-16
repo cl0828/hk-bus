@@ -105,6 +105,22 @@ export function endpointNameTc(ep) {
   return ep.type === "place" ? ep.place.nameTc : store.GROUPS[ep.idx]?.nameTc || "";
 }
 
+export function gpsEndpoint(lat, lng) {
+  if (lat == null || lng == null || !Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const near = nearestGroups(lat, lng, 800, 1);
+  const hint = near[0] ? `近「${near[0].g.nameTc}」（約 ${Math.round(near[0].dist)} 米）` : "600 米內未見巴士站";
+  return {
+    type: "place",
+    place: {
+      id: "__gps__",
+      nameTc: "我的目前位置",
+      nameEn: hint,
+      lat,
+      lng,
+    },
+  };
+}
+
 export function resolveExactEndpoint(text) {
   const q = (text || "").trim();
   if (!q) return null;

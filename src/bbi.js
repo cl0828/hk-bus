@@ -2,7 +2,10 @@
 // Lazy-loads compact static bbi.json (compiled from KMB/LWB & Citybus official BBI JSONs)
 // on demand when opening Planner or Route Detail — zero startup overhead.
 import { convertFare, convertedTotalOf, getFareType, halfFare, twoDollarExcluded } from "./fares.js";
+import { loadCachedBbi, saveCachedBbi } from "./storage.js";
 import { esc, flat } from "./utils.js";
+
+const BBI_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const round1 = (n) => Math.round(n * 10) / 10;
 
@@ -86,20 +89,43 @@ export function isBbiLoaded() {
   return Boolean(bbiIndex);
 }
 
+async function fetchAndCacheBbi() {
+  if (typeof fetch !== "function" || typeof location === "undefined" || !/^https?:$/.test(location.protocol || "")) {
+    return null;
+  }
+  try {
+    const res = await fetch("./bbi.json", { cache: "no-cache" });
+    if (!res.ok) return null;
+    const raw = await res.json();
+    const built = buildIndex(raw);
+    if (built) {
+      bbiIndex = built;
+      saveCachedBbi({ at: Date.now(), data: raw });
+    }
+    return built;
+  } catch {
+    return null;
+  }
+}
+
 export function loadBbi() {
   if (bbiIndex) return Promise.resolve(bbiIndex);
-  if (typeof fetch !== "function" || typeof location === "undefined" || !/^https?:$/.test(location.protocol || "")) {
-    return Promise.resolve(null);
-  }
   if (!bbiPromise) {
-    bbiPromise = fetch("./bbi.json", { cache: "no-cache" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((raw) => {
-        if (raw) bbiIndex = buildIndex(raw);
-        return bbiIndex;
-      })
-      .catch(() => null)
-      .finally(() => { bbiPromise = null; });
+    bbiPromise = (async () => {
+      const cached = await loadCachedBbi();
+      if (cached) {
+        const built = buildIndex(cached.data);
+        if (built) {
+          bbiIndex = built;
+          if (Date.now() - cached.at >= BBI_CACHE_TTL_MS) {
+            // Stale-while-revalidate in background
+            fetchAndCacheBbi();
+          }
+          return bbiIndex;
+        }
+      }
+      return fetchAndCacheBbi();
+    })().finally(() => { bbiPromise = null; });
   }
   return bbiPromise;
 }

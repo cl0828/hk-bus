@@ -3,13 +3,14 @@ import { bbiBadgeHtml, journeyBbiOfPlanOption, netFareOfPlanOption } from "../bb
 import { LEG_COLORS } from "../constants.js";
 import { bindFareChips, excludedNote, fareChipRowHtml, fareText } from "../fares.js";
 import { favBadgeHtml, isFavGroup } from "../favourites.js";
-import { drawMap } from "../map.js";
+import { addLocListener, drawMap, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
 import { noticeHtml } from "../notices.js";
 import {
   computePlan,
   defaultPlanTime,
   endpointNameTc,
   endpointPoint,
+  gpsEndpoint,
   planCompareRisks,
   planOptionKey,
   rankPlanOptions,
@@ -51,8 +52,12 @@ function endpointPickerHtml(id, label, ep, text) {
         <button class="btn2" id="${id}-epclear" aria-label="清除${label}">清除</button>
       </div></div>`;
   }
+  const gpsBtn = id === "from"
+    ? `<button type="button" class="iconbtn" id="from-gps" aria-label="使用目前位置作為起點"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">目前位置</span></button>`
+    : "";
   return `<div style="margin:10px 0"><label class="dim small bold" for="${id}">${label}</label>
-    <div class="searchrow">${searchFieldHtml(id, "輸入車站或地點名稱（如 時代廣場）", text || "", label)}</div>
+    <div class="searchrow">${searchFieldHtml(id, "輸入車站或地點名稱（如 時代廣場）", text || "", label)}${gpsBtn}</div>
+    ${id === "from" ? `<div id="from-gps-msg"></div>` : ""}
     <div id="${id}-list" class="picklist"></div></div>`;
 }
 
@@ -626,6 +631,47 @@ export function renderPlan($app) {
   bindPlanSubModeToggle($app);
   bindEndpointPicker("from", state.planFrom, (ep) => { state.planFrom = ep; }, () => state.planFromText, (v) => { state.planFromText = v; });
   bindEndpointPicker("to", state.planTo, (ep) => { state.planTo = ep; }, () => state.planToText, (v) => { state.planToText = v; });
+  let removeFromGpsLoc = null;
+  registerCleanup(() => { if (removeFromGpsLoc) { removeFromGpsLoc(); removeFromGpsLoc = null; } });
+  const applyGpsOrigin = () => {
+    const msg = document.getElementById("from-gps-msg");
+    const status = getLocStatus();
+    const loc = getUserLoc();
+    if (status === "denied") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status" style="margin:4px 0">未有開啟定位，未能使用目前位置。請喺瀏覽器／電話設定允許定位後再試。</p>`;
+      return true;
+    }
+    if (status === "unavailable") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status" style="margin:4px 0">此裝置未能提供定位，請手動輸入起點車站或地點。</p>`;
+      return true;
+    }
+    if (!loc || status !== "ok") {
+      if (msg) msg.innerHTML = `<p class="dim small" role="status" style="margin:4px 0">正在取得你的位置…</p>`;
+      return false;
+    }
+    const ep = gpsEndpoint(loc.lat, loc.lng);
+    if (!ep) return true;
+    state.planFrom = ep;
+    state.planFromText = ep.place.nameTc;
+    triggerRender();
+    if (state.planFrom && state.planTo) runPlan();
+    return true;
+  };
+  document.getElementById("from-gps")?.addEventListener("click", () => {
+    startLocWatch();
+    if (applyGpsOrigin()) return;
+    if (removeFromGpsLoc) { removeFromGpsLoc(); removeFromGpsLoc = null; }
+    removeFromGpsLoc = addLocListener(() => {
+      if (state.tab !== "plan" || state.view.name !== "home" || state.planSubMode !== "auto" || state.planFrom) {
+        if (removeFromGpsLoc) { removeFromGpsLoc(); removeFromGpsLoc = null; }
+        return;
+      }
+      if (applyGpsOrigin() && removeFromGpsLoc) {
+        removeFromGpsLoc();
+        removeFromGpsLoc = null;
+      }
+    });
+  });
   document.getElementById("swap").addEventListener("click", () => {
     [state.planFrom, state.planTo] = [state.planTo, state.planFrom];
     [state.planFromText, state.planToText] = [state.planToText, state.planFromText];

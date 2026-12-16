@@ -29,6 +29,7 @@ function boardRowHtml(row, viaTc, g) {
 
   let countdown;
   if (susp) countdown = `<div class="countdown none">此站暫停使用</div>`;
+  else if (row.eta.pending) countdown = `<div class="countdown none">載入中…</div>`;
   else if (row.eta.none) countdown = `<div class="countdown none">未有即時班次資料</div>`;
   else if (!row.eta.ok) countdown = `<div class="countdown none">未能載入班次</div>`;
   else if (first) countdown = `<div class="countdown">${countdownText(first.eta, nowMs)}</div>`;
@@ -106,18 +107,22 @@ function drawBoard(g, rows) {
   const live = matched
     .filter((x) => !x.row.terminus && x.row.eta.etas.length && !isSuspended(x.row))
     .sort((a, b) => a.row.eta.etas[0].eta.localeCompare(b.row.eta.etas[0].eta));
+  const pending = matched
+    .filter((x) => !x.row.terminus && x.row.eta.pending && !isSuspended(x.row))
+    .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
   const terminus = matched
     .filter((x) => x.row.terminus)
     .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
   const noBus = matched
-    .filter((x) => !x.row.terminus && !(x.row.eta.etas.length && !isSuspended(x.row)))
+    .filter((x) => !x.row.terminus && !x.row.eta.pending && !(x.row.eta.etas.length && !isSuspended(x.row)))
     .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
   const searching = q.length > 0;
   list.innerHTML = `
     ${searching
       ? `<p class="dim small">搵到 ${matched.length} 個方向${noBus.length ? `，${noBus.length} 個方向暫無班次／不設服務（已喺下面展開）` : ""}</p>`
-      : `<p class="dim small">共 ${new Set(matched.map((x) => `${x.row.r.co}|${x.row.r.route}`)).size} 條路線 · ${matched.length} 個方向 · 即時班次 ${live.length} 個方向${terminus.length ? ` · 終點站 ${terminus.length} 個方向` : ""}${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 個方向` : ""}</p>`}
+      : `<p class="dim small">共 ${new Set(matched.map((x) => `${x.row.r.co}|${x.row.r.route}`)).size} 條路線 · ${matched.length} 個方向 · 即時班次 ${live.length} 個方向${pending.length ? ` · 載入中 ${pending.length} 個方向` : ""}${terminus.length ? ` · 終點站 ${terminus.length} 個方向` : ""}${noBus.length ? ` · 暫無班次／不設服務 ${noBus.length} 個方向` : ""}</p>`}
     ${live.map((x) => safeBoardRowHtml(x.row, x.m.via, g)).join("")}
+    ${pending.map((x) => safeBoardRowHtml(x.row, x.m.via, g)).join("")}
     ${terminus.length ? `<div class="card"><p class="dim small bold" style="margin:0">終點站（${terminus.length} 個方向）</p>${terminus.map((x) => `<button class="tapblock" data-route="${x.row.r.idx}" data-seq="${x.row.seq}" aria-label="路線 ${esc(x.row.r.route)} 往 ${esc(x.row.r.destTc)}，終點站，查看沿途車站" style="padding:4px 0"><span class="routeno" style="font-size:16px">${esc(x.row.r.route)}</span> <span class="dim small">往${esc(x.row.r.destTc)}方向：終點站</span></button>`).join("")}</div>` : ""}
     ${noBus.length
       ? (searching
@@ -133,26 +138,66 @@ function drawBoard(g, rows) {
   });
 }
 
-async function loadBoardInner(g, status) {
-  const entries = [...store.groupRoutes[g.idx].entries()].map(([routeIdx, info]) => ({
-    r: store.ROUTES[routeIdx],
-    seq: info.seq,
-    stopIdx: info.stopIdx,
-  }));
-  for (const e of entries) e.terminus = e.r.stopIdxs.length > 1 && e.seq >= effTotalStops(e.r) && e.seq > 1;
-  const results = await mapLimit(entries, 8, async (e) => ({
-    ...e,
-    eta: e.terminus ? { etas: [], remarks: [], ok: true } : await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]),
-  }));
-  if (state.view.name !== "board" || state.view.groupIdx !== g.idx) return;
+function dedupBoardEntries(rows) {
   const byKey = new Map();
-  for (const row of results) {
+  for (const row of rows) {
     const k = `${row.r.co}|${row.r.route}|${flat(row.r.destTc.replace(/[(（]循環線[)）]$/, ""))}`;
     const prev = byKey.get(k);
-    const score = (x) => (x.terminus ? 10 : x.eta.etas.length ? 0 : 2) + (x.r.serviceType === 1 ? 0 : 1);
+    const score = (x) => (x.terminus ? 10 : x.eta.etas.length ? 0 : x.eta.pending ? 1 : 2) + (x.r.serviceType === 1 ? 0 : 1);
     if (!prev || score(row) < score(prev)) byKey.set(k, row);
   }
-  state.boardCache = [...byKey.values()];
+  return [...byKey.values()];
+}
+
+async function loadBoardInner(g, status, silent) {
+  const entries = [...store.groupRoutes[g.idx].entries()].map(([routeIdx, info]) => {
+    const r = store.ROUTES[routeIdx];
+    const terminus = r.stopIdxs.length > 1 && info.seq >= effTotalStops(r) && info.seq > 1;
+    return {
+      r,
+      seq: info.seq,
+      stopIdx: info.stopIdx,
+      terminus,
+      eta: terminus ? { etas: [], remarks: [], ok: true } : { etas: [], remarks: [], ok: true, pending: true },
+    };
+  });
+  const progressive = !silent && !state.boardCache;
+  // Fetch KMB/LWB first (shared single bulk stop-eta per stop -> ~200 ms), then CTB/NLB
+  const fetchQueue = entries
+    .filter((e) => !e.terminus)
+    .sort((a, b) => Number(a.r.src !== "kmb") - Number(b.r.src !== "kmb"));
+
+  if (progressive) {
+    state.boardCache = dedupBoardEntries(entries);
+    drawBoard(g, state.boardCache);
+  }
+
+  let done = 0;
+  let flushTimer = null;
+  const total = fetchQueue.length;
+  const flushProgressive = () => {
+    flushTimer = null;
+    if (state.view.name !== "board" || state.view.groupIdx !== g.idx) return;
+    state.boardCache = dedupBoardEntries(entries);
+    drawBoard(g, state.boardCache);
+    if (status && done < total) status.textContent = `載入即時班次中（${done}/${total}）…`;
+  };
+  const scheduleFlush = () => {
+    if (!progressive || flushTimer) return;
+    flushTimer = setTimeout(flushProgressive, 200);
+  };
+
+  try {
+    await mapLimit(fetchQueue, 10, async (e) => {
+      e.eta = await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]);
+      done++;
+      scheduleFlush();
+    });
+  } finally {
+    if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  }
+  if (state.view.name !== "board" || state.view.groupIdx !== g.idx) return;
+  state.boardCache = dedupBoardEntries(entries);
   drawBoard(g, state.boardCache);
   if (status) status.textContent = `即時班次已更新（${clockOf(new Date())}）`;
 }
@@ -161,7 +206,7 @@ async function loadBoard(g, silent) {
   const status = document.getElementById("boardstatus");
   if (status && !silent) status.textContent = "載入即時班次中…";
   try {
-    await loadBoardInner(g, status);
+    await loadBoardInner(g, status, silent);
   } catch (err) {
     console.error(err);
     if (status) status.textContent = "未能載入即時班次（網絡或營辦商數據暫時未能連接），唔代表冇車。撳重新整理再試。";
@@ -191,7 +236,10 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
     ${footerHtml()}`;
 
   document.getElementById("back").addEventListener("click", goBack);
-  bindFareChips(triggerRender);
+  bindFareChips(() => {
+    if (state.boardCache) drawBoard(g, state.boardCache);
+    else triggerRender();
+  });
   // In-place star toggle on stop header — preserves filter, map, and live ETAs!
   bindFavStars(document.getElementById("boardhead"), (fav, added, btn) => updateStarButtonVisual(btn, fav, added));
 

@@ -17,14 +17,16 @@ import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites
 import { addLocListener, drawMap, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { roadGeometry } from "../routing.js";
-import { lastEtaHtml, serviceHoursSummary, serviceLabel } from "../services.js";
+import { isStopServiceEnded, lastEtaHtml, serviceHoursSummary, serviceLabel } from "../services.js";
 import { goBack, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { displayStopIdxs, findNearestRouteStop, findReverseRoute, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, freshEtas, isArrivingEta, specialLabel } from "../utils.js";
 import { fetchTrafficNews, trafficForStops, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
-function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs) {
+const LAST_BUS_PASSED_RE = /最後班次已過|尾班車已過|服務時間已過|已過尾班車|不設服務/;
+
+function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq) {
   const seq = r.stopIdxs.indexOf(si, di) + 1;
   const s = store.STOPS[si];
   const isTerminusStop = displayIdxs.length > 1 && di === displayIdxs.length - 1;
@@ -37,6 +39,17 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
   const longRemark = !first && etaResult?.state === "ok"
     ? (entry?.remark || (isTerminusStop ? null : serviceLabel(r)))
     : null;
+
+  const stop1Passed = LAST_BUS_PASSED_RE.test(etaResult?.bySeq.get(1)?.remark || "");
+  const lastBusPassed = !first && (
+    (etaResult?.state === "ok" && (
+      LAST_BUS_PASSED_RE.test(entry?.remark || "")
+      || (stop1Passed && firstLiveSeq != null && seq < firstLiveSeq)
+      || (firstLiveSeq == null && isStopServiceEnded(r, seq))
+    ))
+    || (!etaResult && isStopServiceEnded(r, seq))
+  );
+  const canSetAlight = seq > 1 && !susp.has(seq) && !lastBusPassed;
 
   let countdown;
   if (susp.has(seq)) countdown = `<div class="countdown none">此站暫停使用</div>`;
@@ -61,7 +74,7 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
       ${mark ? `<div class="accent bold small" style="margin-top:3px">🚌 ${seq === 1 ? `下一班車在此站開出 · 預計 ${clockOf(mark.eta)}` : (isArrivingEta(mark.eta, nowMs) ? "巴士即將到站" : `巴士正前往此站 · 預計 ${clockOf(mark.eta)} 到站`)}</div>` : ""}
     </div></div>
     ${first ? `<div style="padding-left:82px">${clocksHtml(etas, r, seq)}</div>` : ""}
-    <div style="display:flex;align-items:center;justify-content:flex-end;margin-top:8px"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">落車提醒</button></div>
+    ${canSetAlight ? `<div style="display:flex;align-items:center;justify-content:flex-end;margin-top:8px"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">落車提醒</button></div>` : ""}
     ${countdown}
   </li>`;
 }
@@ -74,9 +87,19 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
   const reloc = new Set((notices || []).filter((n) => n.kind === "relocated" && n.status === "active").flatMap((n) => n.stopSeqs));
   const marks = etaResult?.state === "ok" ? computeBusMarks(etaResult.bySeq, r.stopIdxs.length, nowMs) : new Map();
   const displayIdxs = displayStopIdxs(r);
+  let firstLiveSeq = null;
+  if (etaResult?.state === "ok") {
+    for (let i = 0; i < displayIdxs.length; i++) {
+      const sq = r.stopIdxs.indexOf(displayIdxs[i], i) + 1;
+      if (freshEtas(etaResult.bySeq.get(sq)?.etas || [], nowMs).length > 0) {
+        firstLiveSeq = sq;
+        break;
+      }
+    }
+  }
   list.innerHTML = displayIdxs.map((si, di) => {
     try {
-      return drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs);
+      return drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq);
     } catch (err) {
       console.error(err);
       const s = store.STOPS[si];

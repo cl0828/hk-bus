@@ -165,7 +165,11 @@ export function clocksHtml(etas, r, seq) {
   return `<div class="clocks">${top3.map((e, i) => {
     const gap = Math.round((Date.parse(e.eta) - first) / 60000);
     const fl = r && seq ? firstLastBadges(flags[i]) : "";
-    return `<div class="${i === 0 ? "first" : ""}">${clockOf(e.eta)}${i > 0 && gap > 0 ? `<span class="gap">+${gap} 分鐘</span>` : ""}${e.rmk ? `<span class="gap">${esc(e.rmk)}</span>` : ""}${fl}</div>`;
+    let rmk = e.rmk || "";
+    if (flags[i]?.isLast) rmk = rmk.replace(/(?:^|\s*[·・,，]\s*)(?:最後班次|尾班車)(?=\s*[·・,，]|$)/g, "");
+    if (flags[i]?.isFirst) rmk = rmk.replace(/(?:^|\s*[·・,，]\s*)(?:頭班車|首班車)(?=\s*[·・,，]|$)/g, "");
+    rmk = rmk.replace(/^[·・,，\s]+|[·・,，\s]+$/g, "");
+    return `<div class="${i === 0 ? "first" : ""}">${clockOf(e.eta)}${i > 0 && gap > 0 ? `<span class="gap">+${gap} 分鐘</span>` : ""}${rmk ? `<span class="gap">${esc(rmk)}</span>` : ""}${fl}</div>`;
   }).join("")}</div>`;
 }
 

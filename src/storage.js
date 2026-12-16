@@ -99,6 +99,7 @@ export function lsRemove(key) {
 
 const IDB_BUS_DATA_KEY = "bus-data-v1";
 const IDB_NOTICES_KEY = "td-notices-v1";
+const IDB_BBI_KEY = "bbi-data-v1";
 
 // Load cached bus data from IndexedDB; transparently migrate & clear any legacy
 // 2.3 MB localStorage cache to free up localStorage quota.
@@ -150,5 +151,21 @@ export async function loadCachedNotices() {
 export async function saveCachedNotices(entry) {
   try {
     await idbSet(IDB_NOTICES_KEY, entry);
+  } catch { /* ignore */ }
+}
+
+export async function loadCachedBbi() {
+  try {
+    const v = await idbGet(IDB_BBI_KEY);
+    if (v && v.data && v.data.rules && Array.isArray(v.data.dests) && Array.isArray(v.data.stops) && typeof v.at === "number") {
+      return v;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+export async function saveCachedBbi(entry) {
+  try {
+    await idbSet(IDB_BBI_KEY, entry);
   } catch { /* ignore */ }
 }

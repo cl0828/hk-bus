@@ -337,7 +337,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       }
     }
     if (leg2Routes.length) {
-      crumbParts.push(alightGroup ? `<span class="accent bold">${esc(alightGroup.nameTc)}</span>` : `<span class="dim">目的地（可選）</span>`);
+      crumbParts.push(alightGroup ? `<span class="accent bold">${esc(alightGroup.nameTc)}</span>` : `<span class="dim">任何目的地</span>`);
     }
   }
 

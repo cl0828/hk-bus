@@ -168,6 +168,60 @@ export function serviceLabel(r, nowParts = hktNow()) {
   return "暫無班次資料";
 }
 
+// Conservative check for whether a route is outside service hours at a given stop seq
+// ("no_service" | "not_started" | "ended" | "active").
+// Allows a 20-min pre-departure window before the first bus and a per-stop ride offset + 25-min
+// traffic buffer after the last bus so riders boarding early or riding a delayed last bus are never blocked.
+export function stopServiceStatus(r, seq, nowParts = hktNow()) {
+  if (!r || !r.services?.length) return "active";
+  const total = r.stopIdxs.length;
+  const offsetMin = total > 1 && r.journeyMin != null && seq > 1
+    ? Math.round((r.journeyMin * (seq - 1)) / (total - 1))
+    : Math.max(0, (seq - 1) * 2);
+  const bufferMin = 25;
+
+  // Check if yesterday's after-midnight service could still be reaching this stop right now
+  const yDay = HK_HOLIDAYS.has(nowParts.ymd) ? 6 : (nowParts.weekdayMon0 + 6) % 7;
+  const yActive = r.services.some(
+    (s) => s.days[yDay] === "1" && (s.specialLast ?? s.last) + offsetMin + bufferMin >= nowParts.minutes + 1440,
+  );
+  if (yActive) return "active";
+
+  const todays = serviceOn(r, nowParts.serviceDay);
+  if (!todays.length) return "no_service";
+
+  // Route may have split peak windows (e.g. AM 07:30-08:30 and PM 17:30-18:30);
+  // active if current time falls inside ANY of today's windows for this stop.
+  const inAnyWindow = todays.some((s) => {
+    const start = s.first - 20;
+    const effLast = s.specialLast ?? s.last;
+    if (effLast > 1440) return nowParts.minutes >= start;
+    return nowParts.minutes >= start && nowParts.minutes <= effLast + offsetMin + bufferMin;
+  });
+  if (inAnyWindow) return "active";
+
+  const latestEnd = Math.max(...todays.map((s) => s.specialLast ?? s.last));
+  if (latestEnd <= 1440 && nowParts.minutes > latestEnd + offsetMin + bufferMin) return "ended";
+  return "not_started";
+}
+
+export function isStopServiceEnded(r, seq, nowParts = hktNow()) {
+  return stopServiceStatus(r, seq, nowParts) !== "active";
+}
+
+export function routeAlightStatus(r, nowParts = hktNow()) {
+  if (!r || !r.services?.length || r.stopIdxs.length < 2) return { active: true, reason: "" };
+  const statuses = [];
+  for (let seq = 2; seq <= r.stopIdxs.length; seq++) {
+    const st = stopServiceStatus(r, seq, nowParts);
+    if (st === "active") return { active: true, reason: "" };
+    statuses.push(st);
+  }
+  if (statuses.every((s) => s === "no_service")) return { active: false, reason: "今日不設服務" };
+  if (statuses.every((s) => s === "ended")) return { active: false, reason: "今日尾班車已過" };
+  return { active: false, reason: "現時非服務時間" };
+}
+
 export function firstLastDetail(r, seq, etaMs) {
   const none = { isFirst: false, isLast: false, firstDiffMs: Infinity, lastDiffMs: Infinity };
   if (!r.services.length || !Number.isFinite(etaMs)) return none;

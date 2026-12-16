@@ -4,7 +4,7 @@ import { esc, haversineM } from "./utils.js";
 // Geolocation state — kept in module memory only, never transmitted.
 let userLoc = null; // { lat, lng, heading, accuracy }
 let locStatus = "idle"; // idle | locating | ok | denied | unavailable
-let locWatchStarted = false;
+let locWatchId = null;
 const locListeners = new Set();
 
 export const getUserLoc = () => userLoc;
@@ -20,15 +20,24 @@ export function removeLocListener(fn) {
   locListeners.delete(fn);
 }
 
+function notifyLocListeners() {
+  for (const fn of [...locListeners]) {
+    try { fn(userLoc); } catch { /* ignore */ }
+  }
+}
+
 export function startLocWatch() {
   if (typeof navigator === "undefined" || !navigator.geolocation) {
     locStatus = "unavailable";
     return;
   }
-  if (locWatchStarted) return;
-  locWatchStarted = true;
+  if (locWatchId != null && (locStatus === "locating" || locStatus === "ok")) return;
+  if (locWatchId != null) {
+    try { navigator.geolocation.clearWatch(locWatchId); } catch { /* ignore */ }
+    locWatchId = null;
+  }
   if (!userLoc) locStatus = "locating";
-  navigator.geolocation.watchPosition(
+  locWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       userLoc = {
         lat: pos.coords.latitude,
@@ -37,11 +46,11 @@ export function startLocWatch() {
         accuracy: pos.coords.accuracy,
       };
       locStatus = "ok";
-      locListeners.forEach((fn) => { try { fn(userLoc); } catch { /* ignore */ } });
+      notifyLocListeners();
     },
     (err) => {
       locStatus = err && err.code === err.PERMISSION_DENIED ? "denied" : "unavailable";
-      locListeners.forEach((fn) => { try { fn(userLoc); } catch { /* ignore */ } });
+      notifyLocListeners();
     },
     { enableHighAccuracy: true, maximumAge: 15000 },
   );

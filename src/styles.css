@@ -562,6 +562,7 @@ input[type=datetime-local] {
 .modal .row button, .modal .wide { border-radius: 10px; padding: 12px; font-weight: 800; min-height: 48px; }
 .modal .cancel { border: 1px solid var(--border); }
 .modal .remove { background: #b3261e; color: #fff; }
+.modal .confirm { background: var(--accent); color: var(--on-accent); }
 .modal .wide { width: 100%; margin-top: 16px; background: var(--accent); color: var(--on-accent); }
 
 #updatetoast {

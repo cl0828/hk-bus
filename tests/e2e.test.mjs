@@ -421,10 +421,48 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       assert.ok(appEl.innerHTML.includes("▶ 開始提醒"), "Alight start button should use simplified label");
       assert.equal(appEl.innerHTML.includes("開始提醒（只畫面"), false, "Old wordy alight start button label must be gone");
       state.alightTracking = true;
+      // Regression check: firing GPS error & position callbacks during tracking must not freeze/loop
+      let geoOk = null, geoErr = null;
+      const origGeo = globalThis.navigator.geolocation;
+      Object.defineProperty(globalThis.navigator, "geolocation", {
+        configurable: true,
+        value: {
+          watchPosition: (ok, err) => { geoOk = ok; geoErr = err; return 1; },
+          clearWatch: () => {},
+        },
+      });
+      const { startLocWatch } = await import("../src/map.js");
       doRender();
-      assert.ok(appEl.innerHTML.includes("位置不明"), "No-GPS tracking must show 位置不明");
+      startLocWatch();
+      geoErr?.({ code: 1, PERMISSION_DENIED: 1 });
+      assert.ok(appEl.innerHTML.includes("未有開啟定位"), "Denied GPS callback must update screen without hanging");
+      const stop0 = store.STOPS[r43x.stopIdxs[0]];
+      geoOk?.({ coords: { latitude: stop0.lat, longitude: stop0.lng, heading: 0, accuracy: 15 } });
+      assert.ok(appEl.innerHTML.includes("預計約"), "Live GPS update during tracking must render ETA cleanly");
       document.getElementById("alightstop").click();
+      assert.ok(document.getElementById("alightstopcancel"), "Stop reminder button must show confirmation modal");
+      document.getElementById("alightstopcancel").click();
+      assert.equal(state.alightTracking, true, "Cancelling stop confirmation must keep tracking active");
+      document.getElementById("alightstop").click();
+      document.getElementById("alightstopok").click();
       assert.equal(state.alightTracking, false);
+      const { loadAlightSetting, openAlightForLeg, saveAlightSetting } = await import("../src/alight.js");
+      assert.equal(loadAlightSetting(), null, "Confirming stop reminder must also clear the saved reminder");
+      Object.defineProperty(globalThis.navigator, "geolocation", { configurable: true, value: origGeo });
+
+      // Overwrite warning modal when setting a different alight stop while one is saved
+      saveAlightSetting({ routeIdx: r43x.idx, route: r43x.route, co: r43x.co, destTc: r43x.destTc, alightSeq: 2, alightNameTc: store.STOPS[r43x.stopIdxs[1]].nameTc, savedAt: Date.now() });
+      openAlightForLeg(r43x.idx, 4);
+      const ovCancel = document.getElementById("alightovcancel");
+      assert.ok(ovCancel, "Overwrite confirmation modal must appear when a different reminder is already saved");
+      ovCancel.click();
+      assert.equal(loadAlightSetting().alightSeq, 2, "Cancelling overwrite must preserve existing reminder");
+      openAlightForLeg(r43x.idx, 4);
+      document.getElementById("alightovok").click();
+      assert.equal(loadAlightSetting().alightSeq, 4, "Confirming overwrite must save the new reminder");
+      openAlightForLeg(r43x.idx, 1);
+      assert.equal(loadAlightSetting().alightSeq, 4, "Stop #1 (origin) must never be accepted as an alighting stop");
+      saveAlightSetting(null);
 
       // 7. About tab (cleaned of version changelog bullets and outdated NLB disclaimer)
       state.tab = "about";

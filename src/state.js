@@ -112,6 +112,11 @@ export function resetTabState() {
   state.boardCache = null;
   state.boardExpanded = false;
   state.nearbyOpen = false;
+  if (!state.alightTracking) {
+    state.alightQuery = "";
+    state.alightRouteIdx = null;
+    state.alightSeqSel = null;
+  }
 }
 
 export function navigate(nextView, nextTab, replace) {
