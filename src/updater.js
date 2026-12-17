@@ -1,8 +1,6 @@
 import { clearEtaCache } from "./eta.js";
-import { clearFareCache } from "./fares.js";
 import { invalidateFavouritesCache } from "./favourites.js";
-import { clearPlannerCache } from "./planner.js";
-import { triggerRender } from "./state.js";
+import { runDataResetHooks, triggerRender } from "./state.js";
 import { saveCachedBusData } from "./storage.js";
 import { initStore, store } from "./store.js";
 import { clockOf, hktParts, validDataShape } from "./utils.js";
@@ -10,12 +8,27 @@ import { clockOf, hktParts, validDataShape } from "./utils.js";
 let dataUpdating = false;
 let toastTimer = 0;
 
-export async function fetchSameOriginData() {
+export async function fetchSameOriginData({ background = false } = {}) {
   try {
+    // Reuse early cold-start preload initiated in index.html <head> when available
+    if (!background && typeof window !== "undefined" && window.__hkbusDataPromise) {
+      const early = window.__hkbusDataPromise;
+      window.__hkbusDataPromise = null;
+      try {
+        const res = await early;
+        if (res && res.ok) {
+          const d = await res.json();
+          if (validDataShape(d) && d.builtAt) return d;
+        }
+      } catch { /* fall through to normal fetch */ }
+    }
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 25000);
     try {
-      const res = await fetch("./data.json", { cache: "no-store", signal: ctrl.signal });
+      const res = await fetch("./data.json", {
+        cache: background ? "no-cache" : "no-store",
+        signal: ctrl.signal,
+      });
       if (!res.ok) return null;
       const d = await res.json();
       return validDataShape(d) && d.builtAt ? d : null;
@@ -55,10 +68,9 @@ export function showUpdateToast(text) {
 }
 
 export function applyNewData(nextData, sourceNote) {
-  clearFareCache();
   clearEtaCache();
-  clearPlannerCache();
   invalidateFavouritesCache();
+  runDataResetHooks();
   initStore(nextData, sourceNote);
   triggerRender();
 }

@@ -1,6 +1,6 @@
-// Shared constants for Hong Kong Bus Routes (v4.7)
-export const APP_VERSION = "v4.7";
-export const APP_VERSION_DATE = "2026-12-16";
+// Shared constants for Hong Kong Bus Routes (v4.8)
+export const APP_VERSION = "v4.8";
+export const APP_VERSION_DATE = "2026-12-17";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 export const DATA_CACHE_KEY = "hkbus-data-cache-v1"; // legacy localStorage key (migrated to IndexedDB)

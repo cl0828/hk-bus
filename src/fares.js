@@ -6,6 +6,7 @@ import {
   RACECOURSE_ROUTES,
   RESIDENT_ROUTES,
 } from "./constants.js";
+import { registerDataResetHook } from "./state.js";
 import { lsGet, lsSet } from "./storage.js";
 import { effTotalStops, store } from "./store.js";
 import { createLruMap, hktParts } from "./utils.js";
@@ -101,6 +102,7 @@ const legFareCache = createLruMap(25000);
 export function clearFareCache() {
   legFareCache.clear();
 }
+registerDataResetHook(clearFareCache);
 
 export function legFare(r, onSeq, offSeq, date) {
   if (!date) {

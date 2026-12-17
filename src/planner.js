@@ -4,6 +4,7 @@ import { legFare } from "./fares.js";
 import { loadNotices, noticesForRoute } from "./notices.js";
 import { estimatedWalk, resolveWalkRoute } from "./routing.js";
 import { annotateFirstLast, isPeakAt } from "./services.js";
+import { registerDataResetHook } from "./state.js";
 import { getRouteCumDist, nearbyGroupsOf, nearestGroups, store } from "./store.js";
 import {
   clockOf,
@@ -22,6 +23,7 @@ const legRideCache = createLruMap(25000);
 export function clearPlannerCache() {
   legRideCache.clear();
 }
+registerDataResetHook(clearPlannerCache);
 
 export function legRideMin(r, onSeq, offSeq, depDate) {
   if (!depDate) {

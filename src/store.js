@@ -25,6 +25,62 @@ export const store = {
 let routeCumDistCache = [];
 const nearbyGroupCache = createLruMap(600);
 const groupRoutesTextCache = new Map();
+let photoIndicesBuilt = false;
+
+const RouteProto = {
+  get bands() {
+    const raw = this._rawBands;
+    const masks = store.DATA?.masks || [];
+    const value = raw
+      ? raw.split(";").map((x) => {
+          const p = x.split(",");
+          return { days: masks[+p[0]], start: +p[1], end: +p[2], headwayMin: +p[3] };
+        })
+      : [];
+    Object.defineProperty(this, "bands", { value, writable: true, configurable: true, enumerable: true });
+    return value;
+  },
+  set bands(value) {
+    Object.defineProperty(this, "bands", { value, writable: true, configurable: true, enumerable: true });
+  },
+  get services() {
+    const raw = this._rawSvc;
+    const parsed = raw
+      ? raw.split(";").map((x) => {
+          const p = x.split(",");
+          return { days: p[0], first: +p[1], last: +p[2] };
+        })
+      : [];
+    const value = normalizeServices(parsed, this.bands);
+    Object.defineProperty(this, "services", { value, writable: true, configurable: true, enumerable: true });
+    return value;
+  },
+  set services(value) {
+    Object.defineProperty(this, "services", { value, writable: true, configurable: true, enumerable: true });
+  },
+};
+
+export function ensurePhotoIndices() {
+  if (photoIndicesBuilt) return;
+  photoIndicesBuilt = true;
+  const { ROUTES, GROUPS, groupRoutes } = store;
+  for (const g of GROUPS) {
+    if (g.cjkName !== undefined) continue;
+    g.cjkName = fold(g.nameTc).replace(/[^\u4e00-\u9fff]/g, "");
+    g.cjkCore = fold(g.nameTc.split(/[-,，(（]/)[0]).replace(/[^\u4e00-\u9fff]/g, "");
+    g.upperEn = g.nameEn.toUpperCase();
+    g.enWords = g.upperEn
+      .split(/[^A-Z0-9]+/)
+      .filter((w) => w.length >= 2 && !["STREET", "ROAD", "ESTATE", "CENTRE", "CENTER"].includes(w));
+  }
+  store.KNOWN_ROUTE_NOS = new Set(ROUTES.map((r) => r.routeUp));
+  store.groupRouteNos = GROUPS.map((g) => new Set([...groupRoutes[g.idx].keys()].map((ri) => ROUTES[ri].routeUp)));
+  const routeGroupCount = new Map();
+  for (const set of store.groupRouteNos) {
+    for (const n of set) routeGroupCount.set(n, (routeGroupCount.get(n) || 0) + 1);
+  }
+  store.routeGroupCount = routeGroupCount;
+}
 
 function specialSnapshot(r) {
   const route = String(r.route).toUpperCase();
@@ -67,45 +123,33 @@ export function initStore(rawData, sourceNote = "網站資料") {
   const ROUTES = rawData.routes.map((r, i) => {
     const origTc = String(r[6] || "").replace(/恒/g, "恆");
     const destTc = String(r[8] || "").replace(/恒/g, "恆");
-    const services = r[13]
-      ? r[13].split(";").map((x) => {
-          const p = x.split(",");
-          return { days: p[0], first: +p[1], last: +p[2] };
-        })
-      : [];
-    const bands = r[17]
-      ? r[17].split(";").map((x) => {
-          const p = x.split(",");
-          return { days: rawData.masks[+p[0]], start: +p[1], end: +p[2], headwayMin: +p[3] };
-        })
-      : [];
     const nlbMatch = r[14] === "nlb" ? /\|R(\d+)\|/.exec(r[0]) : null;
-    return {
-      idx: i,
-      key: r[0],
-      co: r[1],
-      cos: r[2].split("+"),
-      route: r[3],
-      routeUp: String(r[3]).toUpperCase(),
-      bound: r[4],
-      serviceType: r[5],
-      origTc,
-      origEn: r[7],
-      destTc,
-      destEn: r[9],
-      fare: r[10],
-      fareHoliday: r[11],
-      journeyMin: r[12],
-      services: normalizeServices(services, bands),
-      src: r[14],
-      nlbRouteId: nlbMatch ? nlbMatch[1] : null,
-      special: r[15],
-      fareStages: r[16],
-      bands,
-      stopIdxs: rawData.routeStops[i] || [],
-      nlbFares: (rawData.nlbFares && rawData.nlbFares[i]) || null,
-      nlbFaresHoliday: (rawData.nlbFaresHoliday && rawData.nlbFaresHoliday[i]) || null,
-    };
+    const obj = Object.create(RouteProto);
+    obj.idx = i;
+    obj.key = r[0];
+    obj.co = r[1];
+    obj.cos = r[2].split("+");
+    obj.route = r[3];
+    obj.routeUp = String(r[3]).toUpperCase();
+    obj.bound = r[4];
+    obj.serviceType = r[5];
+    obj.origTc = origTc;
+    obj.origEn = r[7];
+    obj.destTc = destTc;
+    obj.destEn = r[9];
+    obj.fare = r[10];
+    obj.fareHoliday = r[11];
+    obj.journeyMin = r[12];
+    obj._rawSvc = r[13] || "";
+    obj._rawBands = r[17] || "";
+    obj.src = r[14];
+    obj.nlbRouteId = nlbMatch ? nlbMatch[1] : null;
+    obj.special = r[15];
+    obj.fareStages = r[16];
+    obj.stopIdxs = rawData.routeStops[i] || [];
+    obj.nlbFares = (rawData.nlbFares && rawData.nlbFares[i]) || null;
+    obj.nlbFaresHoliday = (rawData.nlbFaresHoliday && rawData.nlbFaresHoliday[i]) || null;
+    return obj;
   });
 
   // O(N) grouping by src|route (fixes O(N^2) startup scan!)
@@ -157,27 +201,18 @@ export function initStore(rawData, sourceNote = "網站資料") {
   store.routeByKey = new Map(ROUTES.map((r) => [r.key, r]));
   routeCumDistCache = new Array(ROUTES.length);
 
-  // Decode grouped stops + precomputed search/photo fields
+  // Decode grouped stops (photo-only OCR fields built lazily in ensurePhotoIndices())
+  photoIndicesBuilt = false;
   const GROUPS = rawData.groups.map((g, i) => {
     const nameTc = STR[g[0]];
     const nameEn = STR[g[1]];
     const members = g[4];
-    const cjkName = fold(nameTc).replace(/[^\u4e00-\u9fff]/g, "");
-    const cjkCore = fold(nameTc.split(/[-,，(（]/)[0]).replace(/[^\u4e00-\u9fff]/g, "");
-    const upperEn = nameEn.toUpperCase();
-    const enWords = upperEn
-      .split(/[^A-Z0-9]+/)
-      .filter((w) => w.length >= 2 && !["STREET", "ROAD", "ESTATE", "CENTRE", "CENTER"].includes(w));
     return {
       idx: i,
       nameTc,
       nameEn,
       flatTc: flat(nameTc),
       flatEn: flat(nameEn),
-      cjkName,
-      cjkCore,
-      upperEn,
-      enWords,
       qualifierTc: g[2] >= 0 ? STR[g[2]] : null,
       cos: g[3].split("+"),
       members,
@@ -227,14 +262,10 @@ export function initStore(rawData, sourceNote = "網站資料") {
     _flatNames: [p.nameTc, p.nameEn, ...(p.aliases || [])].map(flat).filter(Boolean),
   }));
 
-  // Photo evidence indices
-  store.KNOWN_ROUTE_NOS = new Set(ROUTES.map((r) => r.routeUp));
-  store.groupRouteNos = GROUPS.map((g) => new Set([...groupRoutes[g.idx].keys()].map((ri) => ROUTES[ri].routeUp)));
-  const routeGroupCount = new Map();
-  for (const set of store.groupRouteNos) {
-    for (const n of set) routeGroupCount.set(n, (routeGroupCount.get(n) || 0) + 1);
-  }
-  store.routeGroupCount = routeGroupCount;
+  // Photo evidence indices are built lazily via ensurePhotoIndices() when Photo Search opens
+  store.KNOWN_ROUTE_NOS = new Set();
+  store.groupRouteNos = [];
+  store.routeGroupCount = new Map();
 }
 
 // O(1) reverse route lookup (uses routesBySrcNo index)

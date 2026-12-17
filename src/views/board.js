@@ -1,5 +1,5 @@
 import { CO_LABEL } from "../constants.js";
-import { clocksHtml, etaStatusHtml, liveEtasAtStop } from "../eta.js";
+import { clearEtaCache, clocksHtml, etaStatusHtml, liveEtasAtStop } from "../eta.js";
 import { bindFareChips, boardingFare, excludedNote, fareChipRowHtml, fareText, fareTypeLabel, getFareType } from "../fares.js";
 import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites.js";
 import { addLocListener, drawMap, locGuidanceHtml, startLocWatch } from "../map.js";
@@ -302,7 +302,7 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
   });
   if (mapShown) drawBoardMap();
 
-  document.getElementById("refreshbtn").addEventListener("click", () => loadBoard(g, false));
+  document.getElementById("refreshbtn").addEventListener("click", () => { clearEtaCache(); loadBoard(g, false); });
   bindLiveSearch(document.getElementById("bq"), (value) => {
     state.boardQuery = value;
     drawBoard(g, state.boardCache);

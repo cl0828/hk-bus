@@ -1,7 +1,7 @@
 import { bindAlightButtons } from "../alight.js";
 import { getBbiOffersForRoute, loadBbi } from "../bbi.js";
 import { PROJECTED_FARE_NOTE } from "../constants.js";
-import { clocksHtml, computeBusMarks, etaStatusHtml, liveRouteEtas } from "../eta.js";
+import { clearEtaCache, clocksHtml, computeBusMarks, etaStatusHtml, liveRouteEtas } from "../eta.js";
 import {
   bindFareChips,
   boardingFare,
@@ -237,7 +237,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     }
   };
 
-  document.getElementById("refreshbtn").addEventListener("click", () => loadRouteEtas(false));
+  document.getElementById("refreshbtn").addEventListener("click", () => { clearEtaCache(); loadRouteEtas(false); });
 
   let mapShown = false, mapHandle = null;
   document.getElementById("mapbtn").addEventListener("click", async (e) => {

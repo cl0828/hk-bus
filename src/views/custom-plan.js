@@ -9,6 +9,7 @@ import {
   leg1AlternativeRoutes,
   MAX_CUSTOM_LEG_ROUTES,
 } from "../custom-planner.js";
+import { clearEtaCache } from "../eta.js";
 import { bindFareChips, fareChipRowHtml } from "../fares.js";
 import { noticeHtml } from "../notices.js";
 import { defaultPlanTime } from "../planner.js";
@@ -255,7 +256,7 @@ function updateCustomResultsZone() {
   bindFareChips(() => updateCustomResultsZone());
   bindRouteCards(z, "返回自訂轉車");
   bindAlightButtons(z);
-  document.getElementById("customrefresh")?.addEventListener("click", () => runCustomPlan(false));
+  document.getElementById("customrefresh")?.addEventListener("click", () => { clearEtaCache(); runCustomPlan(false); });
 }
 
 function connectingPickerListHtml(groupIdx, selectedIdxs, excludeRouteNos, query, legNum) {
@@ -696,7 +697,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
 
   bindFareChips(() => updateCustomResultsZone());
   bindRouteCards(document.getElementById("customresults"), "返回自訂轉車");
-  document.getElementById("customrefresh")?.addEventListener("click", () => runCustomPlan(false));
+  document.getElementById("customrefresh")?.addEventListener("click", () => { clearEtaCache(); runCustomPlan(false); });
 
   if (cp.mode === "now" && cp.result?.trips?.length) {
     setRefreshTimer(() => {

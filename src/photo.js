@@ -1,7 +1,7 @@
 import { getUserLoc, setUserLoc, startLocWatch } from "./map.js";
 import { bindGroupCards, groupCardHtml } from "./search.js";
 import { registerCleanup, state } from "./state.js";
-import { nearestGroups, store } from "./store.js";
+import { ensurePhotoIndices, nearestGroups, store } from "./store.js";
 import { esc, fold, haversineM } from "./utils.js";
 
 // ---- Photo evidence extraction & candidate ranking (pure; unit-testable) ----
@@ -15,6 +15,7 @@ export function photoRouteNormalise(token) {
 }
 
 export function extractPhotoEvidence(text) {
+  ensurePhotoIndices();
   const upper = String(text || "").toUpperCase();
   const tokens = upper.match(/[A-Z0-9]+/g) || [];
   const routes = new Set();
@@ -89,6 +90,7 @@ function photoNameScore(g, ev) {
 }
 
 export function rankPhotoCandidates(text, loc) {
+  ensurePhotoIndices();
   const ev = extractPhotoEvidence(text);
   const readRoutes = new Set(ev.routes);
   const scored = [];

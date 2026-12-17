@@ -8,11 +8,15 @@ const etaFresh = (iso) => {
   return Number.isFinite(t) && t >= now - 60000 && t <= now + 150 * 60000;
 };
 
-// KMB stop-eta responses are shared across routes at the same stop (20 s TTL, bounded LRU).
+// Stop-ETA responses are shared across routes/views within short TTLs (bounded LRUs).
 const kmbStopEtaCache = createLruMap(250);
+const ctbStopEtaCache = createLruMap(200);
+const nlbStopEtaCache = createLruMap(150);
 
 export function clearEtaCache() {
   kmbStopEtaCache.clear();
+  ctbStopEtaCache.clear();
+  nlbStopEtaCache.clear();
 }
 
 export function kmbStopEta(stopId) {
@@ -20,8 +24,36 @@ export function kmbStopEta(stopId) {
   if (hit && Date.now() - hit.at < 20000) return hit.promise;
   const promise = fetchJson(`https://data.etabus.gov.hk/v1/transport/kmb/stop-eta/${stopId}`, 9000)
     .then((raw) => (Array.isArray(raw.data) ? raw.data : null))
-    .catch(() => null);
+    .catch(() => { kmbStopEtaCache.delete(stopId); return null; });
   kmbStopEtaCache.set(stopId, { at: Date.now(), promise });
+  return promise;
+}
+
+function ctbStopEta(stopId, route) {
+  const key = `${stopId}|${route}`;
+  const hit = ctbStopEtaCache.get(key);
+  if (hit && Date.now() - hit.at < 15000) return hit.promise;
+  const promise = fetchJson(
+    `https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/${stopId}/${encodeURIComponent(route)}`,
+    6000,
+  )
+    .then((raw) => (Array.isArray(raw.data) ? raw.data : null))
+    .catch(() => { ctbStopEtaCache.delete(key); return null; });
+  ctbStopEtaCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+function nlbStopEta(nlbRouteId, stopId) {
+  const key = `${nlbRouteId}|${stopId}`;
+  const hit = nlbStopEtaCache.get(key);
+  if (hit && Date.now() - hit.at < 15000) return hit.promise;
+  const promise = fetchJson(
+    `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=estimatedArrivals&routeId=${encodeURIComponent(nlbRouteId)}&stopId=${encodeURIComponent(stopId)}&language=zh`,
+    7000,
+  )
+    .then((raw) => (Array.isArray(raw?.estimatedArrivals) ? raw.estimatedArrivals : null))
+    .catch(() => { nlbStopEtaCache.delete(key); return null; });
+  nlbStopEtaCache.set(key, { at: Date.now(), promise });
   return promise;
 }
 
@@ -34,13 +66,10 @@ export async function liveEtasAtStop(r, stop) {
   try {
     if (r.src === "nlb") {
       if (!r.nlbRouteId) return { etas: [], remarks: [], ok: true, none: true };
-      const raw = await fetchJson(
-        `https://rt.data.gov.hk/v2/transport/nlb/stop.php?action=estimatedArrivals&routeId=${encodeURIComponent(r.nlbRouteId)}&stopId=${encodeURIComponent(stop.stopId)}&language=zh`,
-        7000,
-      );
-      if (!Array.isArray(raw?.estimatedArrivals)) return { etas: [], remarks: [], ok: false };
+      const arrivals = await nlbStopEta(r.nlbRouteId, stop.stopId);
+      if (!arrivals) return { etas: [], remarks: [], ok: false };
       const rows = [];
-      for (const d of raw.estimatedArrivals) {
+      for (const d of arrivals) {
         const iso = parseNlbEtaTime(d.estimatedArrivalTime);
         if (!iso || !etaFresh(iso)) continue;
         const rmkParts = [];
@@ -51,14 +80,11 @@ export async function liveEtasAtStop(r, stop) {
       return { etas: freshEtas(rows, Date.now()), remarks: [], ok: true };
     }
     if (r.src === "ctb") {
-      const raw = await fetchJson(
-        `https://rt.data.gov.hk/v2/transport/citybus/eta/CTB/${stop.stopId}/${encodeURIComponent(r.route)}`,
-        6000,
-      );
-      if (!Array.isArray(raw.data)) return { etas: [], remarks: [], ok: false };
-      let rows = raw.data.filter((d) => d.dir === r.bound);
+      const data = await ctbStopEta(stop.stopId, r.route);
+      if (!data) return { etas: [], remarks: [], ok: false };
+      let rows = data.filter((d) => d.dir === r.bound);
       if (!rows.some((d) => d.eta && etaFresh(d.eta))) {
-        const destRows = raw.data.filter(
+        const destRows = data.filter(
           (d) => flat(d.dest_tc) === r.destFlatTc || (r.destEn && flat(d.dest_en) === r.destFlatEn),
         );
         if (destRows.length) rows = destRows;

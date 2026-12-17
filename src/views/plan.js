@@ -41,10 +41,16 @@ function notifyLayout() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event("hkbus:layout"));
 }
 
+function placeHasDistinctEn(p) {
+  return Boolean(p?.nameEn && p.nameEn.trim().toLowerCase() !== String(p.nameTc || "").trim().toLowerCase());
+}
+
 function endpointPickerHtml(id, label, ep, text) {
   if (ep) {
     const labelText = ep.type === "place" ? `📍 ${ep.place.nameTc}（所有車站）` : store.GROUPS[ep.idx].nameTc;
-    const sub = ep.type === "place" ? `${ep.place.nameEn} · 系統會比較附近全部車站` : store.GROUPS[ep.idx].nameEn;
+    const sub = ep.type === "place"
+      ? (placeHasDistinctEn(ep.place) ? `${ep.place.nameEn} · 系統會比較附近全部車站` : "系統會比較附近全部車站")
+      : store.GROUPS[ep.idx].nameEn;
     return `<div style="margin:10px 0"><div class="dim small bold">${label}</div>
       <div class="card" style="display:flex;align-items:center;gap:10px">
         <div style="flex:1;min-width:0"><span class="bold">${esc(labelText)}</span>${ep.type === "group" ? coChips(store.GROUPS[ep.idx].cos) : ""}
@@ -75,7 +81,7 @@ function renderPickerSuggestions(id, setEp, setText) {
     return;
   }
   list.innerHTML =
-    (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${esc(place.nameEn)} · 比較附近 600 米內車站</span></button>` : "")
+    (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}比較附近 600 米內車站</span></button>` : "")
     + candidates.map((pl) => `<button data-place="${esc(pl.id)}" aria-label="選擇地點 ${esc(pl.nameTc)}（所有車站）"><span class="bold accent">📍 ${esc(pl.nameTc)}（所有車站）</span></button>`).join("")
     + (found.fuzzy && groups.length ? `<p class="dim small">相近名稱嘅車站：</p>` : "")
     + groups.map((g) => `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}">${isFavGroup(g) ? favBadgeHtml() : ""}<span class="bold">${esc(g.nameTc)}</span>${coChips(g.cos)}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">${esc(groupRoutesText(g))}</span></button>`).join("");
@@ -142,14 +148,12 @@ function planWeatherHtml() {
     .map((k) => { const index = shown.findIndex((o) => planOptionKey(o) === k); return index >= 0 ? { index, opt: shown[index] } : null; })
     .filter(Boolean);
   for (const { index, opt } of selected) {
+    if (opt.walkOnly) continue;
     const bus = opt.legs.filter((l) => l.kind === "bus");
-    if (opt.walkOnly) cards.push({ role: `方案 ${index + 1}`, nameTc: "全程步行", note: "唔使轉車" });
-    else if (bus.length <= 1) cards.push({ role: `方案 ${index + 1} 轉車`, nameTc: "直達", note: "唔使轉車" });
-    else {
-      bus.slice(0, -1).forEach((l, i) =>
-        cards.push({ role: bus.length > 2 ? `方案 ${index + 1} 轉車 ${i + 1}` : `方案 ${index + 1} 轉車`, nameTc: l.alightTc, lat: l.alightLat, lng: l.alightLng }),
-      );
-    }
+    if (bus.length <= 1) continue;
+    bus.slice(0, -1).forEach((l, i) =>
+      cards.push({ role: bus.length > 2 ? `方案 ${index + 1} 轉車 ${i + 1}` : `方案 ${index + 1} 轉車`, nameTc: l.alightTc, lat: l.alightLat, lng: l.alightLng }),
+    );
   }
   if (!getWeatherCache()) {
     fetchWeather()
@@ -243,8 +247,8 @@ function planCompareHtml(shown) {
   return `<div class="card" id="plan-compare"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h3 style="margin:0">路線比較</h3><button class="accent bold" id="compareclose" aria-label="關閉比較，返回方案列表">返回方案列表</button></div>
     <p class="dim small">每行較好嗰個標綠色 ✓；總時間相差唔過 2 分鐘當差唔多，唔標邊個贏。點欄位標題查看嗰個方案詳情。</p>
     <table class="compare" aria-label="兩個行程方案比較"><thead><tr><th style="width:26%;color:var(--dim)">比較</th>
-    <th><button class="accent bold" data-compareopen="${ia}" aria-label="查看方案 ${ia + 1} 詳情" style="text-decoration:underline">方案 ${ia + 1}（左）</button></th>
-    <th><button class="accent bold" data-compareopen="${ib}" aria-label="查看方案 ${ib + 1} 詳情" style="text-decoration:underline">方案 ${ib + 1}（右）</button></th></tr></thead>
+    <th><button class="accent bold" data-compareopen="${ia}" aria-label="查看方案 ${ia + 1} 詳情" style="text-decoration:underline">方案 ${ia + 1}</button></th>
+    <th><button class="accent bold" data-compareopen="${ib}" aria-label="查看方案 ${ib + 1} 詳情" style="text-decoration:underline">方案 ${ib + 1}</button></th></tr></thead>
     <tbody>${rows.map(([label, va, vb, win]) => `<tr><th style="color:var(--dim)">${esc(label)}</th><td class="${win === 0 ? "win" : ""}">${esc(va)}${win === 0 ? " ✓" : ""}</td><td class="${win === 1 ? "win" : ""}">${esc(vb)}${win === 1 ? " ✓" : ""}</td></tr>`).join("")}</tbody></table>
     <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px" role="status" aria-label="比較總結">
       <p class="bold" style="margin:0">總結</p>

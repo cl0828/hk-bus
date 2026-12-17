@@ -134,6 +134,7 @@ export async function saveCachedBusData(data) {
   const ok = await idbSet(IDB_BUS_DATA_KEY, data);
   if (ok) {
     lsRemove(DATA_CACHE_KEY);
+    lsSet("hkbus-has-idb", "1");
     return true;
   }
   // Fallback only if IndexedDB is unavailable (e.g., restricted private browsing)

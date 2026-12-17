@@ -20,6 +20,7 @@ import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, 
 import { clocksHtml, liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
 import { boardingFare, fareStagesPrice } from "../src/fares.js";
 import { loadFavourites, moveFavourite, orderFavouritesByDistance, saveFavourites } from "../src/favourites.js";
+import { LEAFLET_CSS_SRI, LEAFLET_JS_SRI } from "../src/map.js";
 import { noticeHtml } from "../src/notices.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
 import { generateCandidates, gpsEndpoint, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
@@ -690,14 +691,13 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     assert.ok(etaMin != null && etaMin >= 5 && etaMin <= 90);
     assert.equal(estimateAlightRemainingMin(r81c, 20, 20, 50), 0);
 
-    // 5. Security hardening: noticeHtml rejects non-HTTPS URLs & index.html has Leaflet SRI
+    // 5. Security hardening: noticeHtml rejects non-HTTPS URLs & lazy Leaflet loader preserves SRI hashes
     const unsafeNotice = noticeHtml({ kind: "diversion", status: "active", periodLabel: "今日", summaryTc: "測試", url: "javascript:alert(1)" }, false);
     assert.ok(!unsafeNotice.includes("javascript:"), "noticeHtml must drop non-HTTPS URLs");
     const safeNotice = noticeHtml({ kind: "diversion", status: "active", periodLabel: "今日", summaryTc: "測試", url: "https://www.td.gov.hk/tc/traffic_notices/index.html" }, false);
     assert.ok(safeNotice.includes('href="https://www.td.gov.hk/tc/traffic_notices/index.html"'));
-    const html = readFileSync(join(ROOT, "index.html"), "utf8");
-    assert.ok(html.includes('integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="'));
-    assert.ok(html.includes('integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="'));
+    assert.equal(LEAFLET_CSS_SRI, "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=");
+    assert.equal(LEAFLET_JS_SRI, "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=");
   });
 
   it("v4.7: GPS origin endpoint works with journey planner candidate generation", () => {
@@ -734,5 +734,38 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     assert.equal(stopServiceStatus(mockPeakRoute, 10, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 19 * 60 + 10 }), "active", "Terminus still reachable on PM last bus");
     assert.equal(stopServiceStatus(mockPeakRoute, 5, { ymd: "2026-12-20", serviceDay: 6, weekdayMon0: 6, minutes: 8 * 60 }), "no_service", "Sunday no service for weekday-only route");
     assert.equal(isStopServiceEnded(mockPeakRoute, 5, { ymd: "2026-12-16", serviceDay: 2, weekdayMon0: 2, minutes: 13 * 60 }), true);
+  });
+
+  it("v4.8: lean 1st-load critical path (no render-blocking Leaflet, <=16 static boot modules, fast lazy initStore)", () => {
+    const html = readFileSync(join(ROOT, "index.html"), "utf8");
+    assert.ok(!html.includes("unpkg.com/leaflet"), "index.html must not block first paint on third-party Leaflet CDN");
+    assert.ok(html.includes('rel="modulepreload"'), "index.html must modulepreload core boot modules in parallel");
+    assert.ok(html.includes("__hkbusDataPromise"), "index.html must initiate parallel cold-start data.json fetch");
+
+    // Verify static ES module graph from src/main.js stays lean (<= 16 modules, excluding heavy planner/photo/notices)
+    const seen = new Set();
+    const walk = (rel) => {
+      const norm = join(ROOT, rel);
+      if (seen.has(norm)) return;
+      seen.add(norm);
+      const src = readFileSync(norm, "utf8");
+      for (const m of src.matchAll(/import\s+(?:[\s\S]*?from\s+)?['"](\.[^'"]+)['"]/g)) {
+        const nextRel = join(dirname(rel), m[1]);
+        walk(nextRel);
+      }
+    };
+    walk("src/main.js");
+    assert.ok(seen.size <= 16, `Expected <= 16 static boot modules, got ${seen.size}`);
+    assert.ok(![...seen].some((p) => p.endsWith("planner.js") || p.endsWith("photo.js") || p.endsWith("bbi.js")),
+      "Heavy planner/photo/bbi modules must not be statically imported at boot");
+
+    // Verify lazy initStore() decodes quickly and still exposes exact r.services / r.bands on demand
+    const t0 = performance.now();
+    initStore(rawData, "bench-v4.8");
+    const elapsed = performance.now() - t0;
+    assert.ok(elapsed < 150, `Expected fast lazy initStore() (<150ms), took ${elapsed.toFixed(1)}ms`);
+    const r43x = store.ROUTES.find((r) => r.route === "43X" && r.bound === "O" && r.serviceType === 1);
+    assert.ok(r43x && Array.isArray(r43x.services) && r43x.services.length > 0, "Lazy r.services getter must decode seamlessly");
+    assert.ok(Array.isArray(r43x.bands) && r43x.bands.length > 0, "Lazy r.bands getter must decode seamlessly");
   });
 });

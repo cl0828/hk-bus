@@ -77,20 +77,47 @@ export function locGuidanceHtml(target) {
   return `<p class="dim small">你嘅位置距離「${esc(target.nameTc)}」約 ${dist} 米 · 向${bearingLabel(userLoc.lat, userLoc.lng, target.lat, target.lng)}行${headingTxt}。位置只喺你部手機用，唔傳送、唔儲存。</p>`;
 }
 
-// Leaflet map renderer with deterministic cleanup (prevents Leaflet & locListeners leaks).
-export function drawMap(divId, points, lines, opts = {}) {
-  const el = document.getElementById(divId);
-  if (!el) return null;
-  if (typeof window === "undefined" || typeof window.L === "undefined") {
-    el.innerHTML = `<p class="dim small" style="padding:12px">地圖未能載入（需要網絡）。</p>`;
-    return null;
-  }
-  const L = window.L;
-  const pts = points.filter((p) => p.lat && p.lng);
-  if (!pts.length) {
-    el.innerHTML = `<p class="dim small" style="padding:12px">未有座標，未能顯示地圖。</p>`;
-    return null;
-  }
+export const LEAFLET_CSS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+export const LEAFLET_CSS_SRI = "sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=";
+export const LEAFLET_JS_URL = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+export const LEAFLET_JS_SRI = "sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=";
+
+let leafletPromise = null;
+
+// Lazy-loads Leaflet CSS + JS on demand (with SHA-256 SRI) so Home/Search first paint
+// never blocks on third-party unpkg.com CDN requests.
+export function ensureLeaflet() {
+  if (typeof window !== "undefined" && typeof window.L !== "undefined") return Promise.resolve(window.L);
+  if (typeof document === "undefined" || typeof window === "undefined" || !document.head) return Promise.resolve(null);
+  if (leafletPromise) return leafletPromise;
+  leafletPromise = new Promise((resolve) => {
+    if (!document.querySelector?.(`link[href="${LEAFLET_CSS_URL}"]`)) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = LEAFLET_CSS_URL;
+      link.integrity = LEAFLET_CSS_SRI;
+      link.crossOrigin = "";
+      document.head.appendChild(link);
+    }
+    const existing = document.querySelector?.(`script[src="${LEAFLET_JS_URL}"]`);
+    if (existing) {
+      existing.addEventListener("load", () => resolve(window.L || null), { once: true });
+      existing.addEventListener("error", () => { leafletPromise = null; resolve(null); }, { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = LEAFLET_JS_URL;
+    script.integrity = LEAFLET_JS_SRI;
+    script.crossOrigin = "";
+    script.async = true;
+    script.onload = () => resolve(window.L || null);
+    script.onerror = () => { leafletPromise = null; resolve(null); };
+    document.head.appendChild(script);
+  });
+  return leafletPromise;
+}
+
+function drawMapSync(el, L, pts, lines, opts) {
   const map = L.map(el, { scrollWheelZoom: false });
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     attribution: "© OpenStreetMap contributors",
@@ -185,6 +212,48 @@ export function drawMap(divId, points, lines, opts = {}) {
   return {
     map,
     refit: () => { if (!disposed) map.fitBounds(fitPts, { padding: [26, 26], maxZoom: 17 }); },
+    dispose,
+  };
+}
+
+// Leaflet map renderer with deterministic cleanup & lazy Leaflet loading.
+export function drawMap(divId, points, lines, opts = {}) {
+  const el = document.getElementById(divId);
+  if (!el) return null;
+  const pts = points.filter((p) => p.lat && p.lng);
+  if (!pts.length) {
+    el.innerHTML = `<p class="dim small" style="padding:12px">未有座標，未能顯示地圖。</p>`;
+    return null;
+  }
+  if (typeof window !== "undefined" && typeof window.L !== "undefined") {
+    return drawMapSync(el, window.L, pts, lines, opts);
+  }
+  if (typeof window === "undefined" || typeof document === "undefined" || !document.head) {
+    el.innerHTML = `<p class="dim small" style="padding:12px">地圖未能載入（需要網絡）。</p>`;
+    return null;
+  }
+  el.innerHTML = `<p class="dim small" style="padding:12px">載入地圖中…</p>`;
+  let cancelled = false;
+  let inner = null;
+  let unregisterProxy = null;
+  const dispose = () => {
+    if (cancelled) return;
+    cancelled = true;
+    if (unregisterProxy) { unregisterProxy(); unregisterProxy = null; }
+    if (inner) { inner.dispose(); inner = null; }
+  };
+  unregisterProxy = registerCleanup(dispose);
+  ensureLeaflet().then((L) => {
+    if (cancelled || document.getElementById(divId) !== el) return;
+    if (!L) {
+      el.innerHTML = `<p class="dim small" style="padding:12px">地圖未能載入（需要網絡）。</p>`;
+      return;
+    }
+    el.innerHTML = "";
+    inner = drawMapSync(el, L, pts, lines, opts);
+  });
+  return {
+    refit: () => inner?.refit(),
     dispose,
   };
 }

@@ -73,6 +73,17 @@ export const state = {
 
 let renderCallback = null;
 const viewCleanups = new Set();
+const dataResetHooks = new Set();
+
+export function registerDataResetHook(fn) {
+  dataResetHooks.add(fn);
+}
+
+export function runDataResetHooks() {
+  for (const fn of dataResetHooks) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
 
 export function setRenderCallback(fn) {
   renderCallback = fn;

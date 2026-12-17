@@ -13,7 +13,6 @@ import {
   resolveFavStop,
 } from "../favourites.js";
 import { addLocListener, drawMap, getLocStatus, getUserLoc, locGuidanceHtml, startLocWatch } from "../map.js";
-import { renderPhotoSearch } from "../photo.js";
 import {
   bindGroupCards,
   bindLiveSearch,
@@ -33,6 +32,37 @@ import { bindSignalDismiss, getWeatherHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 let ensureHomeLocWatch = null;
+let photoModule = null;
+
+function placeHasDistinctEn(p) {
+  return Boolean(p?.nameEn && p.nameEn.trim().toLowerCase() !== String(p.nameTc || "").trim().toLowerCase());
+}
+
+function renderPhotoZone(zone) {
+  if (!zone) return;
+  if (!state.photoState.open) {
+    if (photoModule) photoModule.renderPhotoSearch(zone, syncSearchBarButtons);
+    else zone.innerHTML = "";
+    return;
+  }
+  if (photoModule) {
+    photoModule.renderPhotoSearch(zone, syncSearchBarButtons);
+    return;
+  }
+  zone.innerHTML = `<div class="card"><h3 style="margin:0 0 6px">📷 影相搵站</h3><p class="dim small" style="margin:0" role="status">載入影相搵站功能中…</p></div>`;
+  import("../photo.js")
+    .then((mod) => {
+      photoModule = mod;
+      const z = document.getElementById("photozone");
+      if (z && state.tab === "search" && state.view.name === "home") {
+        mod.renderPhotoSearch(z, syncSearchBarButtons);
+      }
+    })
+    .catch(() => {
+      const z = document.getElementById("photozone");
+      if (z && state.photoState.open) z.innerHTML = `<p class="dim small">未能載入影相搵站功能，請重試。</p>`;
+    });
+}
 
 function syncSearchBarButtons() {
   const nb = document.getElementById("nearbybtn");
@@ -237,7 +267,7 @@ function routeResultsHtml(q) {
     }
     if (place) {
       resultsHtml += `<div class="card"><button class="tapblock" data-place="${esc(place.id)}" aria-label="查看 ${esc(place.nameTc)} 附近車站及地圖">
-        <span class="bold">📍 ${esc(place.nameTc)} · ${esc(place.nameEn)}</span>
+        <span class="bold">📍 ${esc(place.nameTc)}${placeHasDistinctEn(place) ? ` · ${esc(place.nameEn)}` : ""}</span>
         <span class="dim small" style="display:block">附近 ${near.length} 個巴士站${near.length ? `，最近 ${Math.round(near[0].dist)} 米（步行約 ${Math.max(1, Math.round(near[0].dist / 80))} 分鐘）` : ""} · 查看地圖及車站 →</span>
       </button></div>`
         + near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">約 ${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("");
@@ -281,7 +311,7 @@ export function renderSearch($app) {
     ${footerHtml()}`;
 
   bindSignalDismiss();
-  renderPhotoSearch(document.getElementById("photozone"), syncSearchBarButtons);
+  renderPhotoZone(document.getElementById("photozone"));
   renderFavZone();
   updateNearbyZone();
 
@@ -318,7 +348,7 @@ export function renderSearch($app) {
   document.getElementById("photobtn").addEventListener("click", () => {
     state.photoState.open = !state.photoState.open;
     if (state.photoState.open) startLocWatch();
-    renderPhotoSearch(document.getElementById("photozone"), syncSearchBarButtons);
+    renderPhotoZone(document.getElementById("photozone"));
     syncSearchBarButtons();
     if (state.photoState.open) document.getElementById("photozone")?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
@@ -338,7 +368,7 @@ export function renderSearch($app) {
     }
     if (hasQ && state.photoState.open) {
       state.photoState.open = false;
-      renderPhotoSearch(document.getElementById("photozone"), syncSearchBarButtons);
+      renderPhotoZone(document.getElementById("photozone"));
     }
     syncSearchBarButtons();
     updateRouteResults();
@@ -354,7 +384,7 @@ export function renderPlaceNearby($app, placeId) {
   $app.innerHTML = `
     <button class="accent bold" id="back">← 返回搜尋</button>
     <h2>📍 ${esc(place.nameTc)} 附近</h2>
-    <p class="dim small">${esc(place.nameEn)} · 800 米內的巴士站，按距離排序。點選車站查看即時班次。</p>
+    <p class="dim small">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}800 米內的巴士站，按距離排序。點選車站查看即時班次。</p>
     <div class="map" id="mapdiv"></div>
     <div class="chips"><button class="btn2" id="resetmap">重設地圖</button></div>
     <div id="locguide"></div>

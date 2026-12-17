@@ -1,17 +1,24 @@
 import { APP_VERSION, APP_VERSION_LABEL, THEME_KEY } from "./constants.js";
-import { loadNotices } from "./notices.js";
 import { runViewCleanups, setRenderCallback, setTab, state } from "./state.js";
 import { loadCachedBusData, lsGet, lsRemove, lsSet, saveCachedBusData } from "./storage.js";
 import { initStore, store } from "./store.js";
 import { applyNewData, bindDataUpdater, fetchSameOriginData, shouldAdoptServerData } from "./updater.js";
 import { esc, fetchJson, fmtHktStamp } from "./utils.js";
 import { footerHtml, renderAbout } from "./views/about.js";
-import { renderBoard } from "./views/board.js";
 import { renderNearby, renderPlaceNearby, renderSearch } from "./views/home.js";
-import { renderPlan } from "./views/plan.js";
-import { renderAlight } from "./views/remind.js";
-import { renderRouteDetail } from "./views/route.js";
 import { loadWeather } from "./weather.js";
+
+// Lazy-loaded view & feature modules (keeps initial boot to ~12 small Home modules instead of 29).
+const lazyMods = {};
+function loadMod(key, loader) {
+  if (lazyMods[key]) return Promise.resolve(lazyMods[key]);
+  return loader().then((m) => { lazyMods[key] = m; return m; });
+}
+const loadRouteView = () => loadMod("route", () => import("./views/route.js"));
+const loadBoardView = () => loadMod("board", () => import("./views/board.js"));
+const loadPlanView = () => loadMod("plan", () => import("./views/plan.js"));
+const loadRemindView = () => loadMod("remind", () => import("./views/remind.js"));
+const loadNoticesMod = () => loadMod("notices", () => import("./notices.js"));
 
 const $app = document.getElementById("app");
 
@@ -87,13 +94,11 @@ if (state.offlineMode) { setOfflineMode(true); offlineTimer = setTimeout(offline
 function syncBackTop() {
   const btn = document.getElementById("backtop");
   if (!btn) return;
-  const nearBottom = window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 240;
   btn.style.display =
-    window.scrollY > 600
-    && !nearBottom
+    window.scrollY > 320
     && !state.keyboardOpen
+    && !state.alightTracking
     && !document.querySelector(".comparebar")
-    && !document.getElementById("plan-compare")
       ? "block"
       : "none";
 }
@@ -138,28 +143,61 @@ if (backTopBtn) {
 }
 
 // ---- Main view router ----
+let renderSeq = 0;
+
+function renderErrorCard(err) {
+  console.error(err);
+  $app.innerHTML = `<div class="card" role="alert"><p class="bold" style="font-size:18px;margin:0">呢一頁暫時顯示唔到</p><p class="dim small">程式出咗少少問題，唔係冇車。撳下面返搜尋再試；如果成日出現，請更新到最新版本。</p><button type="button" class="btn" id="errback">返回搜尋</button></div>${footerHtml()}`;
+  document.getElementById("errback")?.addEventListener("click", () => { state.view = { name: "home" }; state.tab = "search"; render({ scrollTop: true }); });
+}
+
+function renderLazy(seq, key, loader, fn, scrollTop, savedY) {
+  if (lazyMods[key]) {
+    try {
+      const res = fn(lazyMods[key]);
+      if (res && typeof res.catch === "function") res.catch(renderErrorCard);
+    } catch (err) {
+      renderErrorCard(err);
+    } finally {
+      if (!scrollTop && savedY > 0) window.scrollTo(0, savedY);
+    }
+    return;
+  }
+  $app.innerHTML = `<div class="boot-loader" role="status"><div class="boot-spinner" aria-hidden="true"></div><p class="dim small" style="margin:0">載入頁面中…</p></div>`;
+  loader()
+    .then((mod) => {
+      if (seq !== renderSeq) return;
+      const res = fn(mod);
+      if (res && typeof res.catch === "function") res.catch(renderErrorCard);
+      if (!scrollTop && savedY > 0) window.scrollTo(0, savedY);
+    })
+    .catch((err) => {
+      if (seq === renderSeq) renderErrorCard(err);
+    });
+}
+
 function render(opts) {
+  const seq = ++renderSeq;
   const scrollTop = Boolean(opts?.scrollTop);
   const savedY = scrollTop ? 0 : window.scrollY;
   runViewCleanups();
   document.querySelectorAll("#tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.tab === state.tab));
   if (scrollTop) window.scrollTo(0, 0);
+  const v = state.view;
+  if (v.name === "route") return renderLazy(seq, "route", loadRouteView, (m) => m.renderRouteDetail($app, v.routeIdx, v.seq, v.backLabel), scrollTop, savedY);
+  if (v.name === "board") return renderLazy(seq, "board", loadBoardView, (m) => m.renderBoard($app, v.groupIdx, v.backLabel, v.mapOpen), scrollTop, savedY);
+  if (v.name === "home" && state.tab === "plan") return renderLazy(seq, "plan", loadPlanView, (m) => m.renderPlan($app), scrollTop, savedY);
+  if (v.name === "home" && state.tab === "remind") return renderLazy(seq, "remind", loadRemindView, (m) => m.renderAlight($app), scrollTop, savedY);
   try {
-    const v = state.view;
-    if (v.name === "route") return renderRouteDetail($app, v.routeIdx, v.seq, v.backLabel);
-    if (v.name === "board") return renderBoard($app, v.groupIdx, v.backLabel, v.mapOpen);
     if (v.name === "place") return renderPlaceNearby($app, v.placeId);
     if (v.name === "nearby") return renderNearby($app, v.groupIdx);
     if (state.tab === "search") return renderSearch($app);
-    if (state.tab === "plan") return renderPlan($app);
-    if (state.tab === "remind") return renderAlight($app);
     return renderAbout($app);
   } catch (err) {
-    console.error(err);
-    $app.innerHTML = `<div class="card" role="alert"><p class="bold" style="font-size:18px;margin:0">呢一頁暫時顯示唔到</p><p class="dim small">程式出咗少少問題，唔係冇車。撳下面返搜尋再試；如果成日出現，請更新到最新版本。</p><button type="button" class="btn" id="errback">返回搜尋</button></div>${footerHtml()}`;
-    document.getElementById("errback")?.addEventListener("click", () => { state.view = { name: "home" }; state.tab = "search"; render({ scrollTop: true }); });
+    renderErrorCard(err);
   } finally {
     if (!scrollTop && savedY > 0) window.scrollTo(0, savedY);
+    syncBackTop();
   }
 }
 
@@ -215,19 +253,35 @@ function startVersionUpdatePrompt() {
       });
     } finally { checking = false; }
   }
-  check();
-  setTimeout(check, 4000);
+  setTimeout(check, 2500);
   window.addEventListener("pageshow", check);
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
   setInterval(check, 5 * 60 * 1000);
 }
 
-// ---- Service Worker registration (PWA offline app shell) ----
+// ---- Service Worker registration (PWA offline app shell, deferred after first paint) ----
 function registerServiceWorker() {
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    const go = () => navigator.serviceWorker.register("./sw.js").catch(() => {});
+    if (document.readyState === "complete") setTimeout(go, 1200);
+    else window.addEventListener("load", () => setTimeout(go, 800), { once: true });
   }
 }
+
+// Silently warm lazy tabs & notices during browser idle time after Home is interactive
+function scheduleIdlePrefetch() {
+  const run = () => {
+    loadNoticesMod().then((m) => m.loadNotices()).catch(() => {});
+    loadRouteView().catch(() => {});
+    loadBoardView().catch(() => {});
+    loadPlanView().catch(() => {});
+    loadRemindView().catch(() => {});
+  };
+  if (typeof requestIdleCallback === "function") requestIdleCallback(run, { timeout: 3000 });
+  else setTimeout(run, 1500);
+}
+
+const DATA_CHECK_COOLDOWN_MS = 30 * 60 * 1000;
 
 // ---- Boot sequence: instant IndexedDB load + background freshness sync ----
 async function boot() {
@@ -242,26 +296,32 @@ async function boot() {
   // 1. Try IndexedDB first (migrates & frees legacy localStorage blob if present)
   const cached = await loadCachedBusData();
   if (cached) {
+    lsSet("hkbus-has-idb", "1");
     const note = "已儲存資料（本機快取）" + (cached.partialNote ? `，${cached.partialNote}` : "");
     initStore(cached, note);
     if (state.offlineMode) setOfflineMode(true);
     history.replaceState({ tab: state.tab, view: state.view }, "");
     render();
     loadWeather();
-    // Defer notice check slightly so initial route/fav ETA fetches get full bandwidth
-    setTimeout(() => loadNotices(), 800);
-    // Background freshness check against same-origin data.json (also heals any old partial browser cache)
-    if (!state.offlineMode) {
-      fetchSameOriginData().then(async (fresh) => {
-        if (shouldAdoptServerData(fresh, cached)) {
-          await saveCachedBusData(fresh);
-          const freshNote = "網站最新資料" + (fresh.partialNote ? `，${fresh.partialNote}` : "");
-          applyNewData(fresh, freshNote);
-        }
-      });
+    scheduleIdlePrefetch();
+    // Background freshness check (uses conditional no-cache -> 0-byte 304 when unchanged,
+    // throttled to every 30 min unless cache is partial).
+    const lastChecked = Number(lsGet("hkbus-data-checked-at", "0")) || 0;
+    const dueForCheck = Boolean(cached.partialNote) || Date.now() - lastChecked >= DATA_CHECK_COOLDOWN_MS;
+    if (!state.offlineMode && dueForCheck) {
+      setTimeout(() => {
+        lsSet("hkbus-data-checked-at", String(Date.now()));
+        fetchSameOriginData({ background: true }).then(async (fresh) => {
+          if (shouldAdoptServerData(fresh, cached)) {
+            await saveCachedBusData(fresh);
+            const freshNote = "網站最新資料" + (fresh.partialNote ? `，${fresh.partialNote}` : "");
+            applyNewData(fresh, freshNote);
+          }
+        });
+      }, 1500);
     }
   } else {
-    // 2. Cold first visit: fetch gzipped ./data.json and cache in IndexedDB
+    // 2. Cold first visit: fetch gzipped ./data.json (reusing early <head> preload) and cache in IndexedDB
     const fresh = await fetchSameOriginData();
     if (!fresh) {
       $app.innerHTML = `<div class="card" role="alert">
@@ -273,13 +333,14 @@ async function boot() {
       return;
     }
     await saveCachedBusData(fresh);
+    lsSet("hkbus-data-checked-at", String(Date.now()));
     const note = "網站資料" + (fresh.partialNote ? `，${fresh.partialNote}` : "");
     initStore(fresh, note);
     if (state.offlineMode) setOfflineMode(true);
     history.replaceState({ tab: state.tab, view: state.view }, "");
     render();
     loadWeather();
-    setTimeout(() => loadNotices(), 800);
+    scheduleIdlePrefetch();
   }
 
   registerServiceWorker();
