@@ -24,6 +24,7 @@ import { LEAFLET_CSS_SRI, LEAFLET_JS_SRI } from "../src/map.js";
 import { noticeHtml } from "../src/notices.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
 import { extractPhotoEvidence, findSignRegionsFromRgba, isOcrConfusableRoute, JSQR_SRI, matchQrStopCandidates, rankPhotoCandidates } from "../src/photo.js";
+import { aiEvidenceToText, clearAiApiKey, getAiApiKey, hasAiApiKey, parseAiSignResponse, saveAiApiKey } from "../src/photo-ai.js";
 import { generateCandidates, gpsEndpoint, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
 import { isStopServiceEnded, stopServiceStatus } from "../src/services.js";
@@ -942,6 +943,49 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
       assert.equal(poleQr[0].g.idx, takSun.idx);
     } finally {
       firstKmbMember.poleCode = origPole;
+    }
+  });
+
+  it("Photo AI (BYOK OpenRouter): parses fenced/prose JSON cleanly, manages localStorage key, and feeds rankPhotoCandidates", () => {
+    // 1. Clean + fenced + prose-wrapped JSON parsing
+    const p1 = parseAiSignResponse('```json\n{"isBusStopSign":true,"operator":"KMB","stopNameTc":"恆泰路","stopNameEn":"HANG TAI ROAD","poleCode":"","routes":["274","287d","274"]}\n```');
+    assert.ok(p1 && p1.isBusStopSign);
+    assert.equal(p1.operator, "KMB");
+    assert.equal(p1.stopNameTc, "恆泰路");
+    assert.deepEqual(p1.routes, ["274", "287D"]);
+
+    const p2 = parseAiSignResponse('Here is the result: {"isBusStopSign":true,"operator":"KMB","stopNameTc":"德信中學","stopNameEn":"TAK SUN SECONDARY SCHOOL","poleCode":"MA 133","routes":["43X","81C","289K","681P"]} done.');
+    assert.ok(p2 && p2.poleCode === "MA133");
+    assert.equal(parseAiSignResponse("not json at all"), null);
+
+    // 2. AI extracted evidence matches real stops deterministically via rankPhotoCandidates()
+    const hangTai = store.GROUPS.find((g) => g.nameTc.includes("恆泰路") && store.groupRouteNos[g.idx].has("287D"));
+    const aiRanked1 = rankPhotoCandidates(aiEvidenceToText(p1), { lat: hangTai.lat, lng: hangTai.lng, accuracy: 20 });
+    assert.equal(aiRanked1.candidates[0]?.g.idx, hangTai.idx);
+    assert.equal(aiRanked1.candidates[0]?.strong, true);
+
+    const takSun = store.GROUPS.find((g) => g.nameTc === "德信中學");
+    const aiRanked2 = rankPhotoCandidates(aiEvidenceToText(p2), { lat: takSun.lat, lng: takSun.lng, accuracy: 20 });
+    assert.equal(aiRanked2.candidates[0]?.g.idx, takSun.idx);
+    assert.equal(aiRanked2.candidates[0]?.strong, true);
+
+    // 3. Key storage round-trip in localStorage (uses mock/node localStorage if available)
+    const prevLs = globalThis.localStorage;
+    const mem = new Map();
+    globalThis.localStorage = {
+      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: (k) => mem.delete(k),
+    };
+    try {
+      assert.equal(hasAiApiKey(), false);
+      saveAiApiKey("  sk-or-v1-testkey123456  ");
+      assert.equal(getAiApiKey(), "sk-or-v1-testkey123456");
+      assert.equal(hasAiApiKey(), true);
+      clearAiApiKey();
+      assert.equal(hasAiApiKey(), false);
+    } finally {
+      globalThis.localStorage = prevLs;
     }
   });
 });

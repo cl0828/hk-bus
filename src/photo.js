@@ -1,4 +1,13 @@
 import { getUserLoc, setUserLoc, startLocWatch } from "./map.js";
+import {
+  aiEvidenceToText,
+  clearAiApiKey,
+  getAiApiKey,
+  hasAiApiKey,
+  recognizeSignWithOpenRouter,
+  saveAiApiKey,
+  testOpenRouterKey,
+} from "./photo-ai.js";
 import { bindGroupCards, groupCardHtml } from "./search.js";
 import { registerCleanup, state } from "./state.js";
 import { ensurePhotoIndices, nearestGroups, store } from "./store.js";
@@ -847,6 +856,53 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
       return;
     }
 
+    // Stage 0.5 (Optional BYOK OpenRouter AI Vision): if user configured an API key, try AI first with automatic fallback to local Photo 2.2
+    let aiFallbackNote = "";
+    if (hasAiApiKey()) {
+      stageText = manualCrop ? "✨ AI 辨識黃框內站牌中…" : "✨ AI 辨識巴士站牌中…";
+      const status = document.getElementById("photostatus");
+      if (status) status.textContent = stageText;
+      const aiRes = await recognizeSignWithOpenRouter(bmp, manualCrop);
+      if (cancelled) return;
+      if (aiRes.ok && aiRes.parsed?.isBusStopSign) {
+        const loc = await locReady;
+        if (cancelled) return;
+        const aiText = aiEvidenceToText(aiRes.parsed);
+        const aiRanked = rankPhotoCandidates(aiText, loc);
+        if (aiRanked.candidates.length) {
+          clearInterval(tick);
+          const secs = ((Date.now() - started) / 1000).toFixed(1);
+          const p = aiRes.parsed;
+          const ev = aiRanked.evidence;
+          const readBits = [
+            p.stopNameTc ? `站名 ${p.stopNameTc}` : p.stopNameEn ? `站名 ${p.stopNameEn}` : null,
+            ev.routes.length ? `路線 ${ev.routes.join("、")}` : null,
+            ev.poleCodes.length ? `站柱編號 ${ev.poleCodes.join("、")}` : null,
+          ].filter(Boolean).join(" · ");
+          out.innerHTML = `${photoStageHtml(url, activeBox)}
+            <p class="dim small">✨ AI 辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : ""}。</p>
+            <p class="small bold">可能係以下車站，請揀返啱嗰個：</p>
+            ${aiRanked.candidates
+              .map(({ g, distM, reasons }) =>
+                groupCardHtml(g, `<span class="small accent" style="display:block">${esc(reasons.join(" · "))}${distM != null ? ` · 距離你約 ${distM} 米` : ""}</span>`),
+              )
+              .join("")}`;
+          bindGroupCards(out, "返回搜尋");
+          bindPhotoFocusStage(out, activeBox, (nextBox) => {
+            if (activePhotoBmp) runPhotoScan({ out, url, bmp: activePhotoBmp, locReady, manualCrop: nextBox, focusBox: nextBox });
+          });
+          return;
+        }
+        aiFallbackNote = "AI 未配對到車站，已改用本機辨識";
+      } else if (aiRes.code === "invalid_key") {
+        aiFallbackNote = "OpenRouter API Key 無效，已改用本機辨識";
+      } else if (aiRes.code === "rate_limited") {
+        aiFallbackNote = "OpenRouter 免費額度繁忙，已改用本機辨識";
+      } else if (aiRes.code && aiRes.code !== "no_key") {
+        aiFallbackNote = "AI 暫時未能連線，已改用本機辨識";
+      }
+    }
+
     // Stage 1+: Split-zone focused OCR (middle route panel + inverted bottom stop-name strip)
     const passes = buildSignPasses(bmp, rois, manualCrop);
     const betterRank = (a, b) => {
@@ -896,6 +952,7 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
       ev.poleCodes.length ? `站柱編號 ${ev.poleCodes.join("、")}` : null,
     ].filter(Boolean).join(" · ");
     let html = `${photoStageHtml(url, activeBox)}
+      ${aiFallbackNote ? `<p class="dim small" style="margin:4px 0">ℹ️ ${esc(aiFallbackNote)}。</p>` : ""}
       <p class="dim small">辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : "。讀唔到清楚嘅路線編號"}。</p>`;
     if (ranked.candidates.length) {
       html += `<p class="small bold">可能係以下車站，請揀返啱嗰個：</p>`
@@ -976,11 +1033,27 @@ export function renderPhotoSearch(zone, onToggle) {
     if (typeof window.BarcodeDetector !== "function") ensureJsQrLoaded().catch(() => {});
   }
   startLocWatch();
+  const aiActive = hasAiApiKey();
   zone.innerHTML = `<div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="font-size:16px;margin:0">📷 影相搵站</h2><button type="button" class="accent bold" id="photoclose" aria-label="收起影相搵站">收起 ▴</button></div>
     <div id="photobody">
       <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌（或站牌 QR Code），系統會自動對焦站牌辨識路線同站名；亦可以點相片移動黃框手動對焦。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
+      <details class="bbi-panel" style="margin:12px 0 0" id="photoaisettings">
+        <summary class="bold small" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;padding:4px 0">
+          <span>✨ AI 進階辨識（OpenRouter 免費 · 選用）</span>
+          <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0">${aiActive ? "已啟用" : "未設定"}</span>
+        </summary>
+        <div style="margin-top:8px">
+          <p class="dim small" style="margin:0 0 6px;line-height:1.6">香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上即可；金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>
+          <input type="password" id="photoaikey" value="${esc(getAiApiKey())}" autocomplete="off" spellcheck="false" placeholder="貼上 OpenRouter API Key（sk-or-v1-...）" aria-label="OpenRouter API Key" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+            <button type="button" class="btn" id="photoaisave" style="min-height:38px;padding:7px 14px;font-size:14px">儲存並測試</button>
+            <button type="button" class="btn2" id="photoaiclear" style="min-height:38px;padding:7px 12px;font-size:14px">清除金鑰</button>
+          </div>
+          <p class="small" id="photoaistatus" role="status" style="margin:6px 0 0"></p>
+        </div>
+      </details>
       <div id="photoresult"></div>
     </div>
   </div>`;
@@ -988,6 +1061,38 @@ export function renderPhotoSearch(zone, onToggle) {
     state.photoState.open = false;
     renderPhotoSearch(zone, onToggle);
     if (onToggle) onToggle();
+  });
+  const keyInp = document.getElementById("photoaikey");
+  const aiStatus = document.getElementById("photoaistatus");
+  const aiBadge = document.getElementById("photoaibadge");
+  const syncAiBadge = () => {
+    const on = hasAiApiKey();
+    if (aiBadge) {
+      aiBadge.textContent = on ? "已啟用" : "未設定";
+      aiBadge.className = `tag ${on ? "green" : ""}`;
+    }
+  };
+  document.getElementById("photoaisave")?.addEventListener("click", async () => {
+    const val = (keyInp?.value || "").trim();
+    if (!val) {
+      if (aiStatus) { aiStatus.className = "small warn-text bold"; aiStatus.textContent = "請先貼上 OpenRouter API Key。"; }
+      return;
+    }
+    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = "測試連線中…"; }
+    const res = await testOpenRouterKey(val);
+    if (res.ok) {
+      saveAiApiKey(val);
+      syncAiBadge();
+      if (aiStatus) { aiStatus.className = "small bold accent"; aiStatus.textContent = `✓ ${res.reason}`; }
+    } else {
+      if (aiStatus) { aiStatus.className = "small err"; aiStatus.textContent = `✗ ${res.reason}`; }
+    }
+  });
+  document.getElementById("photoaiclear")?.addEventListener("click", () => {
+    clearAiApiKey();
+    if (keyInp) keyInp.value = "";
+    syncAiBadge();
+    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = "已清除金鑰，將使用本機辨識。"; }
   });
   const fileInput = document.getElementById("photofile");
   if (fileInput) fileInput.addEventListener("change", () => handlePhoto(fileInput.files?.[0]));
