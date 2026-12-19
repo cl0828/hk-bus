@@ -77,7 +77,7 @@ function paintAlightTracking($app, r) {
   if (!trackEl || trackEl.getAttribute("data-key") !== trackKey) {
     $app.innerHTML = `<div id="alighttrack" data-key="${trackKey}" style="position:fixed;inset:0;height:100dvh;z-index:1500;display:flex;flex-direction:column;background:var(--bg)" role="alert" aria-live="polite">
       <div id="alightflash" aria-hidden="true" style="position:absolute;inset:0;z-index:0;pointer-events:none"></div>
-      <div id="alightscroll" style="position:relative;z-index:1;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:calc(14px + env(safe-area-inset-top)) 20px 18px">
+      <div id="alightscroll" style="position:relative;z-index:1;flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:calc(14px + env(safe-area-inset-top)) 20px 18px">
         <button type="button" class="accent bold" id="alightback" aria-label="返回落車提醒" style="margin-bottom:8px">← 返回</button>
         <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
         <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
@@ -93,6 +93,8 @@ function paintAlightTracking($app, r) {
     trackEl = document.getElementById("alighttrack");
   }
 
+  const scrollEl = document.getElementById("alightscroll");
+  const prevScrollTop = scrollEl ? scrollEl.scrollTop : 0;
   const flashEl = document.getElementById("alightflash");
   const heroEl = document.getElementById("alighthero");
   const stopsEl = document.getElementById("alightstops");
@@ -109,7 +111,10 @@ function paintAlightTracking($app, r) {
       <p class="dim small bold" style="margin:18px 0 0">目的地</p>
       <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(alight.nameTc)}</p>
     </div>`;
-    if (heroEl && heroEl.innerHTML !== noGpsHtml) heroEl.innerHTML = noGpsHtml;
+    if (heroEl && (heroEl.getAttribute("data-mode") !== "nogps" || heroEl.innerHTML !== noGpsHtml)) {
+      heroEl.setAttribute("data-mode", "nogps");
+      heroEl.innerHTML = noGpsHtml;
+    }
     if (stopsEl && stopsEl.innerHTML !== "") {
       stopsEl.innerHTML = "";
       stopsEl.setAttribute("data-seq", "");
@@ -137,23 +142,70 @@ function paintAlightTracking($app, r) {
 
   if (flashEl) flashEl.className = urgent || arrived ? "alight-flash" : "";
 
-  const heroHtml = `${userLoc.accuracy > 100 ? `<p class="card bold small">GPS 精確度約 ${Math.round(userLoc.accuracy)} 米，較差 — 下一站只係估算，請同時睇車上顯示。</p>` : ""}
-    ${arrived ? `<p style="text-align:center;font-size:48px;font-weight:900;line-height:1.2">到站喇！<span style="display:block;font-size:32px">${esc(alight.nameTc)}</span><span style="display:block;font-size:20px">請落車</span></p>`
-      : warn ? `<p style="text-align:center;font-size:40px;font-weight:900;line-height:1.25">⚠️ 準備落車<span style="display:block;font-size:24px">仲有 ${remaining} 站 · ${esc(alight.nameTc)}</span></p>` : ""}
-    <div class="card" style="text-align:center;padding:22px">
-      <p class="dim small bold" style="margin:0">而家／接近緊</p>
-      <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(current.nameTc)}</p>
-      <p class="dim small bold" style="margin:14px 0 0">下一站</p>
-      <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(next.nameTc)}</p>
-      <p class="bold" style="font-size:18px;margin-bottom:4px">去 ${esc(alight.nameTc)} 仲有 ${remaining} 站 · 約 ${dist} 米</p>
-      ${etaMin > 0 ? `<p class="accent bold" style="font-size:18px;margin:0">預計約 ${etaMin} 分鐘到站（約 ${etaClock}）</p>` : ""}
-    </div>`;
-  if (heroEl && heroEl.innerHTML !== heroHtml) heroEl.innerHTML = heroHtml;
+  const accText = userLoc.accuracy > 100
+    ? `GPS 精確度約 ${Math.round(userLoc.accuracy)} 米，較差 — 下一站只係估算，請同時睇車上顯示。`
+    : "";
+  const bannerHtml = arrived
+    ? `<p style="text-align:center;font-size:48px;font-weight:900;line-height:1.2">到站喇！<span style="display:block;font-size:32px">${esc(alight.nameTc)}</span><span style="display:block;font-size:20px">請落車</span></p>`
+    : warn
+      ? `<p style="text-align:center;font-size:40px;font-weight:900;line-height:1.25">⚠️ 準備落車<span style="display:block;font-size:24px">仲有 ${remaining} 站 · ${esc(alight.nameTc)}</span></p>`
+      : "";
+  const remText = `去 ${alight.nameTc} 仲有 ${remaining} 站 · 約 ${dist} 米`;
+  const etaText = etaMin > 0 ? `預計約 ${etaMin} 分鐘到站（約 ${etaClock}）` : "";
+
+  if (heroEl && heroEl.getAttribute("data-mode") !== "live") {
+    heroEl.setAttribute("data-mode", "live");
+    heroEl.innerHTML = `<p id="al-acc" class="card bold small" style="${accText ? "" : "display:none"}">${esc(accText)}</p>
+      <div id="al-banner">${bannerHtml}</div>
+      <div class="card" style="text-align:center;padding:22px">
+        <p class="dim small bold" style="margin:0">而家／接近緊</p>
+        <p id="al-cur" style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(current.nameTc)}</p>
+        <p class="dim small bold" style="margin:14px 0 0">下一站</p>
+        <p id="al-next" class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(next.nameTc)}</p>
+        <p id="al-rem" class="bold" style="font-size:18px;margin-bottom:4px">${esc(remText)}</p>
+        <p id="al-eta" class="accent bold" style="font-size:18px;margin:0;${etaText ? "" : "display:none"}">${esc(etaText)}</p>
+      </div>`;
+  } else if (heroEl) {
+    const accEl = document.getElementById("al-acc");
+    if (accEl) { accEl.textContent = accText; accEl.style.display = accText ? "" : "none"; }
+    const banEl = document.getElementById("al-banner");
+    if (banEl && banEl.innerHTML !== bannerHtml) banEl.innerHTML = bannerHtml;
+    const curEl = document.getElementById("al-cur");
+    if (curEl && curEl.textContent !== current.nameTc) curEl.textContent = current.nameTc;
+    const nextEl = document.getElementById("al-next");
+    if (nextEl && nextEl.textContent !== next.nameTc) nextEl.textContent = next.nameTc;
+    const remEl = document.getElementById("al-rem");
+    if (remEl && remEl.textContent !== remText) remEl.textContent = remText;
+    const etaEl = document.getElementById("al-eta");
+    if (etaEl) { etaEl.textContent = etaText; etaEl.style.display = etaText ? "" : "none"; }
+  }
 
   const seqSig = `${curSeq}|${state.alightSeqSel}`;
   if (stopsEl && stopsEl.getAttribute("data-seq") !== seqSig) {
-    stopsEl.innerHTML = stops.filter((st) => st.seq <= state.alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === state.alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("");
+    const visibleStops = stops.filter((st) => st.seq <= state.alightSeqSel);
+    const existingCards = stopsEl.children;
+    if (existingCards && existingCards.length === visibleStops.length) {
+      // Update stop progress cards in-place so the scroll container never shrinks or resets scrollTop
+      visibleStops.forEach((st, idx) => {
+        const card = existingCards[idx];
+        if (!card) return;
+        const extra = st.seq === curSeq
+          ? "background:var(--accent);color:var(--on-accent);font-weight:900"
+          : st.seq === state.alightSeqSel
+            ? "border:2px solid var(--accent);font-weight:900"
+            : st.seq < curSeq
+              ? "color:var(--dim);text-decoration:line-through"
+              : "";
+        card.setAttribute("style", `padding:8px 12px;margin:6px 0;${extra}`);
+        card.textContent = `${st.seq}. ${st.nameTc}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}`;
+      });
+    } else {
+      stopsEl.innerHTML = visibleStops.map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === state.alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("");
+    }
     stopsEl.setAttribute("data-seq", seqSig);
+  }
+  if (scrollEl && prevScrollTop > 0 && scrollEl.scrollTop !== prevScrollTop) {
+    scrollEl.scrollTop = prevScrollTop;
   }
 }
 

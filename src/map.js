@@ -49,8 +49,17 @@ export function startLocWatch() {
       notifyLocListeners();
     },
     (err) => {
-      locStatus = err && err.code === err.PERMISSION_DENIED ? "denied" : "unavailable";
-      notifyLocListeners();
+      const denied = Boolean(err && (err.code === 1 || err.code === err.PERMISSION_DENIED));
+      if (denied) {
+        locStatus = "denied";
+        userLoc = null;
+        notifyLocListeners();
+      } else if (!userLoc) {
+        locStatus = "unavailable";
+        notifyLocListeners();
+      }
+      // Transient POSITION_UNAVAILABLE / TIMEOUT while a recent GPS fix exists (e.g. under a flyover/tunnel):
+      // keep last known position rather than wiping the Alight Reminder stop list and resetting scroll.
     },
     { enableHighAccuracy: true, maximumAge: 15000 },
   );

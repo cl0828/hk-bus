@@ -723,6 +723,5 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
 .favreorder button { min-height: 32px; min-width: 34px; padding: 2px 6px; font-size: 14px; font-weight: 800; line-height: 1; }
 .favreorder button:disabled { opacity: .3; }
 .alight-mini { min-height: 28px; padding: 3px 9px; font-size: 12px; margin-left: 6px; vertical-align: middle; }
-#boardlist > .card { content-visibility: auto; contain-intrinsic-size: auto 128px; }
 
 

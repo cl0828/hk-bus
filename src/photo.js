@@ -638,9 +638,11 @@ async function detectQrCodes(bmp, focusCrop = null) {
   if (typeof window.BarcodeDetector === "function") {
     try {
       const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
-      const hits = await detector.detect(bmp);
-      const vals = (hits || []).map((h) => h.rawValue).filter(Boolean);
-      if (vals.length) return vals;
+      const hits = await Promise.race([
+        detector.detect(bmp),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("qr_timeout")), 1500)),
+      ]);
+      return (hits || []).map((h) => h.rawValue).filter(Boolean);
     } catch { /* fall through to jsQR */ }
   }
   const ok = await ensureJsQrLoaded();
@@ -834,6 +836,7 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
     out.innerHTML = `<p class="dim">已取消。可以再影，或者直接搜尋站名。</p>`;
   });
 
+  let aiFallbackNote = "";
   try {
     // Stage 0 (~50-200 ms): QR code scan (native BarcodeDetector or iPhone jsQR fallback)
     const qrValues = await detectQrCodes(bmp, manualCrop);
@@ -857,7 +860,6 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
     }
 
     // Stage 0.5 (Optional BYOK OpenRouter AI Vision): if user configured an API key, try AI first with automatic fallback to local Photo 2.2
-    let aiFallbackNote = "";
     if (hasAiApiKey()) {
       stageText = manualCrop ? "✨ AI 辨識黃框內站牌中…" : "✨ AI 辨識巴士站牌中…";
       const status = document.getElementById("photostatus");
@@ -984,7 +986,14 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
     });
   } catch {
     clearInterval(tick);
-    if (!cancelled) out.innerHTML = `<p class="err">文字辨識未能載入（需要網絡下載辨識資料），請直接搜尋站名。</p>`;
+    if (!cancelled) {
+      out.innerHTML = `${photoStageHtml(url, activeBox)}
+        ${aiFallbackNote ? `<p class="dim small" style="margin:4px 0">ℹ️ ${esc(aiFallbackNote)}。</p>` : ""}
+        <p class="err">文字辨識未能載入（需要網絡下載辨識資料），請直接搜尋站名。</p>`;
+      bindPhotoFocusStage(out, activeBox, (nextBox) => {
+        if (activePhotoBmp) runPhotoScan({ out, url, bmp: activePhotoBmp, locReady, manualCrop: nextBox, focusBox: nextBox });
+      });
+    }
   }
 }
 
@@ -1046,9 +1055,9 @@ export function renderPhotoSearch(zone, onToggle) {
       <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌（或站牌 QR Code），系統會自動對焦站牌辨識路線同站名；亦可以點相片移動黃框手動對焦。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <details class="bbi-panel" style="margin:12px 0 0" id="photoaisettings">
-        <summary class="bold small" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;padding:4px 0">
+        <summary class="bold small" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0">
           <span>✨ AI 進階辨識（OpenRouter 免費 · 選用）</span>
-          <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0">${aiActive ? "已啟用" : "未設定"}</span>
+          <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0;white-space:nowrap;flex:none">${aiActive ? "已啟用" : "未設定"}</span>
         </summary>
         <div style="margin-top:8px">
           <p class="dim small" style="margin:0 0 6px;line-height:1.6">香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上，並於 <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">隱私設定</a> 開啟「Allow free endpoints that train on request data」；金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>

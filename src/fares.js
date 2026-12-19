@@ -208,6 +208,18 @@ export function bindFareChips(onChange) {
   document.querySelectorAll("[data-faretype]").forEach((b) => {
     b.addEventListener("click", () => {
       setFareType(b.dataset.faretype);
+      const label = fareTypeLabel();
+      document.querySelectorAll(".faremenu").forEach((m) => { m.style.display = "none"; });
+      document.querySelectorAll("[data-farechip]").forEach((c) => {
+        c.textContent = `${label} ▾`;
+        c.setAttribute("aria-expanded", "false");
+        c.setAttribute("aria-label", `車費類別：${label}，點按更改`);
+      });
+      document.querySelectorAll("[data-faretype]").forEach((btn) => {
+        const active = btn.dataset.faretype === fareType;
+        btn.classList.toggle("on", active);
+        btn.setAttribute("aria-pressed", String(active));
+      });
       const y = window.scrollY;
       onChange();
       window.scrollTo(0, y);
