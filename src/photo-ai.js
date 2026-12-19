@@ -6,7 +6,13 @@ import { lsGet, lsSet } from "./storage.js";
 export const AI_KEY_STORAGE = "hkbus-openrouter-key";
 export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 export const OPENROUTER_AUTH_URL = "https://openrouter.ai/api/v1/auth/key";
-export const OPENROUTER_FREE_MODEL = "openrouter/free";
+export const OPENROUTER_FREE_MODELS = [
+  "google/gemma-4-26b-a4b-it:free",
+  "google/gemma-4-31b-it:free",
+  "nvidia/nemotron-3.5-super-vl:free",
+  "openrouter/free",
+];
+export const OPENROUTER_FREE_MODEL = OPENROUTER_FREE_MODELS[0];
 
 const SIGN_PROMPT = [
   "You are reading a Hong Kong bus stop sign photo.",
@@ -124,9 +130,9 @@ export async function testOpenRouterKey(apiKey) {
   }
 }
 
-export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 12000, apiKey = null } = {}) {
+export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 20000, apiKey = null } = {}) {
   const key = String(apiKey ?? getAiApiKey()).trim();
-  if (!key) return { ok: false, code: "no_key", parsed: null };
+  if (!key) return { ok: false, code: "no_key", detail: "", parsed: null };
   const dataUrl = encodePhotoForAi(bmp, crop, 960);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -141,8 +147,10 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
       },
       body: JSON.stringify({
         model: OPENROUTER_FREE_MODEL,
+        models: OPENROUTER_FREE_MODELS,
         temperature: 0,
-        max_tokens: 280,
+        max_tokens: 1024,
+        reasoning: { effort: "none" },
         messages: [
           {
             role: "user",
@@ -155,20 +163,27 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
       }),
       signal: ctrl.signal,
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "invalid_key", parsed: null };
-    if (res.status === 429) return { ok: false, code: "rate_limited", parsed: null };
-    if (res.status === 402) return { ok: false, code: "no_credit", parsed: null };
-    if (!res.ok) return { ok: false, code: `http_${res.status}`, parsed: null };
-    const json = await res.json();
-    const content = json?.choices?.[0]?.message?.content;
-    const text = Array.isArray(content)
+    const rawBody = await res.text().catch(() => "");
+    let json = null;
+    try { json = rawBody ? JSON.parse(rawBody) : null; } catch { /* ignore */ }
+    const errMsg = String(json?.error?.message || json?.error?.metadata?.raw || "").trim();
+    if (res.status === 401 || res.status === 403) return { ok: false, code: "invalid_key", detail: errMsg, parsed: null };
+    if (res.status === 429) return { ok: false, code: "rate_limited", detail: errMsg, parsed: null };
+    if (res.status === 402) return { ok: false, code: "no_credit", detail: errMsg, parsed: null };
+    if (res.status === 404 && /data policy|privacy|free model/i.test(errMsg)) {
+      return { ok: false, code: "privacy_blocked", detail: errMsg, parsed: null };
+    }
+    if (!res.ok) return { ok: false, code: `http_${res.status}`, detail: errMsg, parsed: null };
+    const msg = json?.choices?.[0]?.message;
+    const content = msg?.content;
+    const contentStr = Array.isArray(content)
       ? content.map((p) => p?.text || "").join(" ")
       : String(content || "");
-    const parsed = parseAiSignResponse(text);
-    if (!parsed) return { ok: false, code: "bad_parse", parsed: null };
-    return { ok: true, code: "ok", parsed, model: json?.model || OPENROUTER_FREE_MODEL };
+    const parsed = parseAiSignResponse(contentStr) || parseAiSignResponse(msg?.reasoning || "");
+    if (!parsed) return { ok: false, code: "bad_parse", detail: contentStr.slice(0, 80), parsed: null };
+    return { ok: true, code: "ok", detail: "", parsed, model: json?.model || OPENROUTER_FREE_MODEL };
   } catch (e) {
-    return { ok: false, code: e?.name === "AbortError" ? "timeout" : "network", parsed: null };
+    return { ok: false, code: e?.name === "AbortError" ? "timeout" : "network", detail: String(e?.message || ""), parsed: null };
   } finally {
     clearTimeout(timer);
   }

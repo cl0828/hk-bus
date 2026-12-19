@@ -331,7 +331,7 @@ export function findSignRegionsFromRgba(rgba, width, height) {
         let idx = (y * width + x0) * 4;
         for (let x = x0; x < x1; x++, idx += 4) {
           const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
-          if (r > 55 && r > g * 1.32 && r > b * 1.35 && r - g > 16 && r - b > 18) rCnt++;
+          if (r > 55 && r > b * 1.35 && r - b > 18 && (g > 90 ? (r > g * 1.55 && r - g > 30) : (r > g * 1.32 && r - g > 16))) rCnt++;
           else if (r > 140 && g > 115 && b < 95 && r - b > 55 && g - b > 35) yCnt++;
           else if (b > 80 && b > r * 1.35 && b - r > 25 && b >= g * 1.02) bCnt++;
         }
@@ -385,7 +385,7 @@ export function findSignRegionsFromRgba(rgba, width, height) {
         const w = (px1 - px0) / width;
         const h = (py1 - py0) / height;
         const area = w * h;
-        if (w < 0.07 || h < 0.05 || area < 0.005 || area > 0.5) continue;
+        if (w < 0.07 || h < 0.05 || area < 0.005 || area > 0.36) continue;
         const cxFrac = (px0 + px1) / (2 * width);
         const cyFrac = (py0 + py1) / (2 * height);
         if (cyFrac > 0.82) continue;
@@ -896,10 +896,16 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
         aiFallbackNote = "AI 未配對到車站，已改用本機辨識";
       } else if (aiRes.code === "invalid_key") {
         aiFallbackNote = "OpenRouter API Key 無效，已改用本機辨識";
+      } else if (aiRes.code === "privacy_blocked") {
+        aiFallbackNote = "OpenRouter 隱私設定未開啟免費模型權限（請到 openrouter.ai/settings/privacy 開啟 Allow free endpoints that train on request data），已改用本機辨識";
       } else if (aiRes.code === "rate_limited") {
-        aiFallbackNote = "OpenRouter 免費額度繁忙，已改用本機辨識";
+        aiFallbackNote = "OpenRouter 免費額度繁忙（HTTP 429），已改用本機辨識";
+      } else if (aiRes.code === "timeout") {
+        aiFallbackNote = "AI 回應逾時，已改用本機辨識";
+      } else if (aiRes.code === "bad_parse") {
+        aiFallbackNote = "AI 未能輸出有效站牌資料，已改用本機辨識";
       } else if (aiRes.code && aiRes.code !== "no_key") {
-        aiFallbackNote = "AI 暫時未能連線，已改用本機辨識";
+        aiFallbackNote = `AI 暫時未能連線（${aiRes.code}${aiRes.detail ? `: ${aiRes.detail.slice(0, 60)}` : ""}），已改用本機辨識`;
       }
     }
 
@@ -1045,7 +1051,7 @@ export function renderPhotoSearch(zone, onToggle) {
           <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0">${aiActive ? "已啟用" : "未設定"}</span>
         </summary>
         <div style="margin-top:8px">
-          <p class="dim small" style="margin:0 0 6px;line-height:1.6">香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上即可；金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>
+          <p class="dim small" style="margin:0 0 6px;line-height:1.6">香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上，並於 <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">隱私設定</a> 開啟「Allow free endpoints that train on request data」；金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>
           <input type="password" id="photoaikey" value="${esc(getAiApiKey())}" autocomplete="off" spellcheck="false" placeholder="貼上 OpenRouter API Key（sk-or-v1-...）" aria-label="OpenRouter API Key" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
             <button type="button" class="btn" id="photoaisave" style="min-height:38px;padding:7px 14px;font-size:14px">儲存並測試</button>
