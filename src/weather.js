@@ -27,8 +27,15 @@ async function fetchWeatherSignal() {
   try {
     const raw = await fetchJson("https://data.weather.gov.hk/weatherAPI/opendata/weather.php?dataType=warnsum&lang=tc", 10000);
     const items = [];
+    let hotWarning = false;
+    let coldWarning = false;
+    let thunderstormWarning = false;
     for (const v of Object.values(raw || {})) {
-      const code = v?.code;
+      if (!v || v.actionCode === "CANCEL") continue;
+      const code = v.code;
+      if (code === "WHOT") hotWarning = true;
+      else if (code === "WCOLD") coldWarning = true;
+      else if (code === "WTS") thunderstormWarning = true;
       const name = HKO_SIGNAL_TC[code];
       if (name && !items.some((x) => x.name === name)) items.push({ code, name });
     }
@@ -38,9 +45,12 @@ async function fetchWeatherSignal() {
       signalTc: items.map((x) => x.name).join("、"),
       signalCodes,
       severeSignal: isSevereHkoSignal(signalCodes),
+      hotWarning,
+      coldWarning,
+      thunderstormWarning,
     };
   } catch {
-    return { signalTc: "", signalCodes: [], severeSignal: false };
+    return { signalTc: "", signalCodes: [], severeSignal: false, hotWarning: false, coldWarning: false, thunderstormWarning: false };
   }
 }
 
@@ -61,9 +71,20 @@ export async function fetchWeather() {
   const warningTc = (raw.warningMessage || []).join(" ");
   const raining = maxRain >= 2 || wet.length >= 3 || warningTc.includes("暴雨") || sig.signalTc.includes("暴雨");
   const temp = (raw.temperature?.data || []).find((d) => d.place === "香港天文台") || (raw.temperature?.data || [])[0];
+  const tempC = temp ? temp.value : null;
+  const hotWarning = Boolean(sig.hotWarning || warningTc.includes("酷熱天氣警告"));
+  const coldWarning = Boolean(sig.coldWarning || warningTc.includes("寒冷天氣警告"));
+  const thunderstormWarning = Boolean(sig.thunderstormWarning || warningTc.includes("雷暴警告"));
+  const hot = hotWarning || (tempC != null && tempC >= 33);
+  const cold = coldWarning || (tempC != null && tempC <= 12);
   const data = {
-    tempC: temp ? temp.value : null,
+    tempC,
     raining,
+    hot,
+    cold,
+    hotWarning,
+    coldWarning,
+    thunderstormWarning,
     warningTc,
     signalTc: sig.signalTc,
     signalCodes: sig.signalCodes,
@@ -95,7 +116,7 @@ export async function loadWeather() {
     try { dismissed = sessionStorage.getItem("hkbus-signal-dismissed"); } catch { /* ignore */ }
     const signalHtml = w.signalTc && dismissed !== w.signalTc ? signalBannerHtml(w, { dismissible: true }) : "";
     weatherHtmlStr = signalHtml
-      + `<div class="weather"><span class="accent bold">香港天文台</span> ${w.tempC != null ? `${w.tempC}°C` : ""} · ${esc(w.rainSummaryTc)}${w.warningTc ? `<div class="small" style="margin-top:4px">${esc(w.warningTc)}</div>` : ""}${w.raining ? `<div class="dim small" style="margin-top:4px">落雨時行程規劃會優先建議直達或同站轉乘，避免步行轉乘淋雨。</div>` : ""}</div>`;
+      + `<div class="weather"><span class="accent bold">香港天文台</span> ${w.tempC != null ? `${w.tempC}°C` : ""} · ${esc(w.rainSummaryTc)}${w.warningTc ? `<div class="small" style="margin-top:4px">${esc(w.warningTc)}</div>` : ""}${w.raining || w.hot || w.cold ? `<div class="dim small" style="margin-top:4px">${w.raining ? "起點或目的地落雨" : w.hot ? "天氣酷熱" : "天氣寒冷"}時，行程規劃會優先建議直達、同站轉乘或步行較少嘅方案。</div>` : ""}</div>`;
   } catch {
     weatherHtmlStr = "";
   }
@@ -107,8 +128,8 @@ export async function loadWeather() {
   }
 }
 
-export function districtRainAt(lat, lng) {
-  const districts = weatherCache?.data?.districts;
+export function districtRainAt(lat, lng, weatherData = weatherCache?.data) {
+  const districts = weatherData?.districts;
   if (!districts?.length || lat == null || lng == null) return null;
   let best = null;
   for (const [place, la, ln] of HK_DISTRICT_CENTROIDS) {
@@ -130,6 +151,110 @@ export function districtRainAt(lat, lng) {
           ? `微雨（過去一小時 ${row.rainMm} 毫米）`
           : "過去一小時未錄得雨量",
   };
+}
+
+export function rainAtPoints(points, weatherData = weatherCache?.data) {
+  if (!weatherData) return { raining: false, districts: [], maxRainMm: 0 };
+  if (!weatherData.districts?.length) {
+    return { raining: Boolean(weatherData.raining), districts: [], maxRainMm: 0 };
+  }
+  const wet = [];
+  let maxRainMm = 0;
+  let resolved = 0;
+  for (const p of points || []) {
+    if (!p || p.lat == null || p.lng == null) continue;
+    const r = districtRainAt(p.lat, p.lng, weatherData);
+    if (!r) continue;
+    resolved++;
+    if (r.rainMm > maxRainMm) maxRainMm = r.rainMm;
+    if (r.rainMm > 0 && !wet.includes(r.district)) wet.push(r.district);
+  }
+  if (!resolved) return { raining: Boolean(weatherData.raining), districts: [], maxRainMm: 0 };
+  return { raining: wet.length > 0, districts: wet, maxRainMm };
+}
+
+export function walkWeatherAt(points, weatherData = weatherCache?.data) {
+  if (!weatherData) {
+    return {
+      raining: false, rainDistricts: [], hot: false, cold: false, tempC: null,
+      hotWarning: false, coldWarning: false, thunderstorm: false,
+      adverseWalk: false, kind: null, shortCondTc: "", walkTagTc: "", walkEffectTc: "", safeNoteTc: "", bannerTc: "",
+    };
+  }
+  const locRain = rainAtPoints(points, weatherData);
+  const raining = locRain.raining;
+  const rainDistricts = locRain.districts;
+  const tempC = weatherData.tempC ?? null;
+  const hotWarning = Boolean(weatherData.hotWarning);
+  const coldWarning = Boolean(weatherData.coldWarning);
+  const thunderstorm = Boolean(weatherData.thunderstormWarning);
+  const hot = Boolean(weatherData.hot || hotWarning || (tempC != null && tempC >= 33));
+  const cold = Boolean(weatherData.cold || coldWarning || (tempC != null && tempC <= 12));
+  const adverseWalk = raining || hot || cold;
+  const kind = raining ? "rain" : hot ? "hot" : cold ? "cold" : null;
+
+  const tempBits = [];
+  if (tempC != null) tempBits.push(`${tempC}°C`);
+  if (hot && hotWarning) tempBits.push("酷熱天氣警告生效");
+  if (cold && coldWarning) tempBits.push("寒冷天氣警告生效");
+  const tempDetail = tempBits.length ? `（${tempBits.join("，")}）` : "";
+
+  const rainPart = raining
+    ? `起點／目的地現正落雨${rainDistricts.length ? `（${rainDistricts.join("、")}${thunderstorm ? " · 雷暴警告生效" : ""}）` : thunderstorm ? "（雷暴警告生效）" : ""}`
+    : "";
+  const thermalPart = hot ? `天氣酷熱${tempDetail}` : cold ? `天氣寒冷${tempDetail}` : "";
+
+  let shortCondTc = "";
+  let walkTagTc = "";
+  let walkEffectTc = "";
+  let safeNoteTc = "";
+  let bannerTc = "";
+
+  if (raining && (hot || cold)) {
+    const extra = hot ? "酷熱" : "寒冷";
+    shortCondTc = `現正落雨兼${extra}`;
+    walkTagTc = "落雨需步行轉乘";
+    walkEffectTc = hot ? "會淋雨兼較熱" : "會淋雨兼較凍";
+    safeNoteTc = hot ? "落雨酷熱較穩陣" : "落雨寒冷較穩陣";
+    bannerTc = `${rainPart}兼${thermalPart}：已優先列出直達或同站轉乘方案，步行較少嘅方案會排前啲（包括地點去車站嘅步行）；步行轉乘只會在無其他合理選擇時顯示，並會標明需戶外步行。`;
+  } else if (raining) {
+    shortCondTc = "而家落雨";
+    walkTagTc = "落雨需步行轉乘";
+    walkEffectTc = "會淋雨";
+    safeNoteTc = "落雨穩陣";
+    bannerTc = `${rainPart}：已優先列出直達或同站轉乘方案，步行較少嘅方案會排前啲（包括地點去車站嘅步行）；步行轉乘只會在無其他合理選擇時顯示，並會標明需步行淋雨。`;
+  } else if (hot) {
+    shortCondTc = `天氣酷熱${tempC != null ? `（${tempC}°C）` : ""}`;
+    walkTagTc = "酷熱需步行轉乘";
+    walkEffectTc = "較曬較熱";
+    safeNoteTc = "免日曬酷熱";
+    bannerTc = `🌡️ ${thermalPart}：已優先列出直達、同站轉乘及步行較少嘅方案，減少戶外日曬步行；較長步行轉乘只會在節省較多時間時顯示。`;
+  } else if (cold) {
+    shortCondTc = `天氣寒冷${tempC != null ? `（${tempC}°C）` : ""}`;
+    walkTagTc = "寒冷需步行轉乘";
+    walkEffectTc = "吹風較凍";
+    safeNoteTc = "免吹風受凍";
+    bannerTc = `🥶 ${thermalPart}：已優先列出直達、同站轉乘及步行較少嘅方案，減少戶外吹風步行；較長步行轉乘只會在節省較多時間時顯示。`;
+  }
+
+  return {
+    raining, rainDistricts, hot, cold, tempC, hotWarning, coldWarning, thunderstorm,
+    adverseWalk, kind, shortCondTc, walkTagTc, walkEffectTc, safeNoteTc, bannerTc,
+  };
+}
+
+export function thermalBannerHtml(w) {
+  if (!w) return "";
+  const tempC = w.tempC ?? null;
+  const hot = Boolean(w.hot || w.hotWarning || (tempC != null && tempC >= 33));
+  const cold = Boolean(w.cold || w.coldWarning || (tempC != null && tempC <= 12));
+  if (!hot && !cold) return "";
+  if (hot) {
+    const info = [tempC != null ? `${tempC}°C` : null, w.hotWarning ? "酷熱天氣警告生效" : null].filter(Boolean).join("，");
+    return `<p class="peak small" role="status" style="margin:8px 0">🌡️ <strong>天氣酷熱${info ? `（${esc(info)}）` : ""}</strong> — 轉車候車請留意防暑及多飲水，建議盡量揀步行較短或有蓋轉車站。</p>`;
+  }
+  const info = [tempC != null ? `${tempC}°C` : null, w.coldWarning ? "寒冷天氣警告生效" : null].filter(Boolean).join("，");
+  return `<p class="weather small" role="status" style="margin:8px 0">🥶 <strong>天氣寒冷${info ? `（${esc(info)}）` : ""}</strong> — 轉車候車風勢較凍，建議盡量揀轉車時間短、步行較少或有蓋轉車站。</p>`;
 }
 
 export async function fetchTrafficNews() {

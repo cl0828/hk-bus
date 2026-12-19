@@ -65,7 +65,7 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
   return `<li class="card" id="route-stop-${seq}" ${highlightSeq === seq ? 'style="outline:2px solid var(--accent)"' : ""}>
     <div class="stopflex">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
       <button class="tapblock" data-stopgroup="${g ? g.idx : ""}" aria-label="查看車站 ${esc(s.nameTc)} 的即時班次">
-        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${isTerminusStop ? `<span class="badge" style="background:var(--border);color:var(--text)">終點站</span>` : ""}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
+        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${isTerminusStop && first ? `<span class="badge" style="background:var(--border);color:var(--text)">終點站</span>` : ""}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
         <span class="enname pad-count" style="display:block">${esc(s.nameEn)}</span>
         ${fare != null ? `<span class="fareline pad-count" style="display:block">上車 ${fareText(fare, r.route, r.co)}${isChange ? `<span class="mark">分段收費由此站起</span>` : ""}</span>` : ""}
       </button>
@@ -166,6 +166,33 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
   });
 
   const formatDist = (m) => (m >= 1000 ? `${(m / 1000).toFixed(1)} 公里` : `${Math.round(m)} 米`);
+  const scrollToRouteStop = (seq) => {
+    const targetId = `route-stop-${seq}`;
+    const list = document.getElementById("stoplist");
+    if (list) {
+      list.querySelectorAll("li.card").forEach((li) => {
+        li.style.outline = li.id === targetId ? "2px solid var(--accent)" : "";
+      });
+    }
+    const doScroll = () => {
+      const cardEl = document.getElementById(targetId);
+      if (!cardEl) return;
+      if (typeof cardEl.getBoundingClientRect === "function" && typeof window.scrollTo === "function") {
+        const rect = cardEl.getBoundingClientRect();
+        const vh = window.innerHeight || 667;
+        const targetTop = Math.max(0, Math.round(rect.top + (window.scrollY || 0) - Math.max(24, (vh - rect.height) / 3)));
+        try { window.scrollTo({ top: targetTop, behavior: "smooth" }); }
+        catch { window.scrollTo(0, targetTop); }
+      } else if (typeof cardEl.scrollIntoView === "function") {
+        cardEl.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    };
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => requestAnimationFrame(doScroll));
+    } else {
+      doScroll();
+    }
+  };
   const jumpToNearestStop = () => {
     const msg = document.getElementById("neareststopmsg");
     const status = getLocStatus();
@@ -185,12 +212,14 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     const best = findNearestRouteStop(r, loc.lat, loc.lng);
     if (!best) return true;
     activeHighlightSeq = best.seq;
-    drawStopList(r, lastEtaResult, activeHighlightSeq, noticesForRoute(r));
-    if (msg) {
-      msg.innerHTML = `<p class="small bold accent" role="status" style="margin:6px 0">📍 最近車站：第 ${best.di + 1} 站「${esc(best.stop.nameTc)}」（約 ${formatDist(best.dist)}）</p>`;
+    if (!document.getElementById(`route-stop-${best.seq}`)) {
+      drawStopList(r, lastEtaResult, activeHighlightSeq, noticesForRoute(r));
     }
-    const cardEl = document.getElementById(`route-stop-${best.seq}`);
-    cardEl?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (msg) {
+      msg.innerHTML = `<p class="small bold accent" role="status" style="margin:6px 0"><button type="button" id="neareststopjump" class="accent bold small" style="text-align:left;min-height:0;padding:2px 0;text-decoration:underline">📍 最近車站：第 ${best.di + 1} 站「${esc(best.stop.nameTc)}」（約 ${formatDist(best.dist)}）</button></p>`;
+      document.getElementById("neareststopjump")?.addEventListener("click", () => scrollToRouteStop(best.seq));
+    }
+    scrollToRouteStop(best.seq);
     return true;
   };
 

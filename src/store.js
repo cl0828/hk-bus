@@ -114,6 +114,7 @@ export function initStore(rawData, sourceNote = "網站資料") {
       flatEn: flat(nameEn),
       lat: s[4],
       lng: s[5],
+      poleCode: s[6] || null,
       key: `${co}|${s[1]}`,
     };
   });
@@ -193,6 +194,8 @@ export function initStore(rawData, sourceNote = "網站資料") {
     if (r.fare != null && r.fare <= 0) r.fare = null;
     if (r.fareHoliday != null && r.fareHoliday <= 0) r.fareHoliday = null;
     if (r.fare == null && sn?.fare != null) r.fare = sn.fare;
+    if (r.journeyMin == null && sn?.journeyMin != null) r.journeyMin = sn.journeyMin;
+    if (!r._rawSvc && sn?.rawSvc) r._rawSvc = sn.rawSvc;
     if (SPECIAL_EXACT_ROUTES.has(r.routeUp) || /^(PB|PN)/.test(r.routeUp) || RACECOURSE_ROUTES.has(r.routeUp)) {
       r.special = "special";
     }

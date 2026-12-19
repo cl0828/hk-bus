@@ -433,6 +433,11 @@ export async function fetchFeed(nameTc, url, timeoutMs, retries = 4, headers) {
   throw err;
 }
 
+export function extractPoleCode(nameTc, nameEn) {
+  const m = /[(\uFF08]([A-Z]{2}\d{3})[)\uFF09]/.exec(String(nameTc || "")) || /[(\uFF08]([A-Z]{2}\d{3})[)\uFF09]/.exec(String(nameEn || ""));
+  return m ? m[1] : null;
+}
+
 export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, opts = {}) {
   const headers = opts.headers;
   const capRetries = (r) => (opts.maxRetries != null ? Math.min(r, opts.maxRetries) : r);
@@ -451,6 +456,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   const newStopIdxs = [];
   const ensureStop = (co, stopId, nameTc, nameEn, lat, lng) => {
     const key = `${co}|${stopId}`;
+    const poleCode = co === "KMB" ? extractPoleCode(nameTc, nameEn) : null;
     const existing = stopIdxByKey.get(key);
     if (existing != null) {
       const st = stops[existing];
@@ -460,17 +466,20 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
         st[4] = Math.round(lat * 1e6) / 1e6;
         st[5] = Math.round(lng * 1e6) / 1e6;
       }
+      if (poleCode) st[6] = poleCode;
       return existing;
     }
     const idx = stops.length;
-    stops.push([
+    const row = [
       cos.indexOf(co),
       String(stopId),
       S(cleanName(nameTc)),
       S(cleanName(nameEn)),
       Math.round((lat || 0) * 1e6) / 1e6,
       Math.round((lng || 0) * 1e6) / 1e6,
-    ]);
+    ];
+    if (poleCode) row.push(poleCode);
+    stops.push(row);
     stopIdxByKey.set(key, idx);
     newStopIdxs.push(idx);
     return idx;

@@ -29,6 +29,7 @@ export function twoDollarExcluded(route, co) {
   const r = String(route).toUpperCase();
   if (/^(A|NA)\d/.test(r)) return true;
   if (RACECOURSE_ROUTES.has(r) || r === "101R" || r === "102R") return true;
+  if (r === "61R" || r === "88R") return true;
   if (r === "P960" || r === "P968") return true;
   if (/^H[1-9]$/.test(r) || r === "HK1") return true;
   if (/^(PB|PN)/.test(r)) return true;

@@ -433,12 +433,15 @@ describe("E2E Smoke Test 2: Full UI Journeys Across All Views", () => {
       });
       const { startLocWatch } = await import("../src/map.js");
       doRender();
+      const scrollElBefore = document.getElementById("alightscroll");
+      assert.ok(scrollElBefore, "Tracking view must mount persistent #alightscroll container");
       startLocWatch();
       geoErr?.({ code: 1, PERMISSION_DENIED: 1 });
-      assert.ok(appEl.innerHTML.includes("未有開啟定位"), "Denied GPS callback must update screen without hanging");
+      assert.ok(document.getElementById("alighthero").innerHTML.includes("未有開啟定位"), "Denied GPS callback must update screen without hanging");
       const stop0 = store.STOPS[r43x.stopIdxs[0]];
       geoOk?.({ coords: { latitude: stop0.lat, longitude: stop0.lng, heading: 0, accuracy: 15 } });
-      assert.ok(appEl.innerHTML.includes("預計約"), "Live GPS update during tracking must render ETA cleanly");
+      assert.ok(document.getElementById("alighthero").innerHTML.includes("預計約"), "Live GPS update during tracking must render ETA cleanly");
+      assert.strictEqual(document.getElementById("alightscroll"), scrollElBefore, "GPS updates must update in-place without recreating #alightscroll (preserves scrollTop)");
       document.getElementById("alightstop").click();
       assert.ok(document.getElementById("alightstopcancel"), "Stop reminder button must show confirmation modal");
       document.getElementById("alightstopcancel").click();

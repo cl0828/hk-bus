@@ -16,13 +16,14 @@ import {
   pickOverallBestTrip,
   rankCustomOptions,
 } from "../src/custom-planner.js";
-import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
+import { applyTdGtfs, applyTdRouteXml, buildCompactFareStages, extractPoleCode, parseTdRouteXml, rebuildDataFromOfficial } from "../src/data-builder.js";
 import { clocksHtml, liveEtasAtStop, parseNlbEtaTime } from "../src/eta.js";
 import { boardingFare, fareStagesPrice } from "../src/fares.js";
 import { loadFavourites, moveFavourite, orderFavouritesByDistance, saveFavourites } from "../src/favourites.js";
 import { LEAFLET_CSS_SRI, LEAFLET_JS_SRI } from "../src/map.js";
 import { noticeHtml } from "../src/notices.js";
 import { indexNoticesByRoute, matchNoticesForRoute, parseBusNotice } from "../src/notices-parser.js";
+import { extractPhotoEvidence, findSignRegionsFromRgba, isOcrConfusableRoute, JSQR_SRI, matchQrStopCandidates, rankPhotoCandidates } from "../src/photo.js";
 import { generateCandidates, gpsEndpoint, nextDepartureFromBands, resolveExactEndpoint } from "../src/planner.js";
 import { searchGroups, searchRoutes } from "../src/search.js";
 import { isStopServiceEnded, stopServiceStatus } from "../src/services.js";
@@ -30,7 +31,7 @@ import { findNearestRouteStop, initStore, store } from "../src/store.js";
 import { shouldAdoptServerData } from "../src/updater.js";
 import { cleanName, fold, parseHktDateTimeLocal, validDataShape } from "../src/utils.js";
 import { estimateAlightRemainingMin } from "../src/views/remind.js";
-import { isSevereHkoSignal, signalBannerHtml } from "../src/weather.js";
+import { isSevereHkoSignal, rainAtPoints, signalBannerHtml, thermalBannerHtml, walkWeatherAt } from "../src/weather.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 let rawData;
@@ -767,5 +768,180 @@ describe("v3.8 -> v4.0 Delta Tests", () => {
     const r43x = store.ROUTES.find((r) => r.route === "43X" && r.bound === "O" && r.serviceType === 1);
     assert.ok(r43x && Array.isArray(r43x.services) && r43x.services.length > 0, "Lazy r.services getter must decode seamlessly");
     assert.ok(Array.isArray(r43x.bands) && r43x.bands.length > 0, "Lazy r.bands getter must decode seamlessly");
+  });
+
+  it("rainAtPoints: checks start/end districts instead of territory-wide HK rain", () => {
+    const central = { lat: 22.281, lng: 114.155 }; // 中西區
+    const shatin = { lat: 22.382, lng: 114.188 }; // 沙田區
+    const mockDryEndpoints = {
+      raining: true, // raining heavily in Tuen Mun & Sai Kung, NOT at start/end
+      districts: [
+        { place: "中西區", rainMm: 0 },
+        { place: "沙田", rainMm: 0 },
+        { place: "屯門", rainMm: 18 },
+        { place: "西貢", rainMm: 12 },
+      ],
+    };
+    const resDry = rainAtPoints([central, shatin], mockDryEndpoints);
+    assert.equal(resDry.raining, false, "Must not show rain warning when both start & end have 0 mm");
+    assert.deepEqual(resDry.districts, []);
+
+    const mockOriginRain = {
+      raining: true,
+      districts: [
+        { place: "中西區", rainMm: 4 },
+        { place: "沙田", rainMm: 0 },
+      ],
+    };
+    const resOrigin = rainAtPoints([central, shatin], mockOriginRain);
+    assert.equal(resOrigin.raining, true);
+    assert.deepEqual(resOrigin.districts, ["中西區"]);
+
+    const mockBothRain = {
+      raining: true,
+      districts: [
+        { place: "中西區", rainMm: 1 },
+        { place: "沙田", rainMm: 5 },
+      ],
+    };
+    const resBoth = rainAtPoints([central, shatin], mockBothRain);
+    assert.equal(resBoth.raining, true);
+    assert.deepEqual(resBoth.districts, ["中西區", "沙田區"]);
+
+    const resSame = rainAtPoints([shatin, { lat: 22.385, lng: 114.19 }], mockBothRain);
+    assert.deepEqual(resSame.districts, ["沙田區"], "Same raining district should be deduplicated");
+
+    const resFallback = rainAtPoints([central, shatin], { raining: true, districts: [] });
+    assert.equal(resFallback.raining, true, "Fallback to territory-wide flag only when district array is absent");
+
+    // Extreme heat (>=33°C / WHOT) & extreme cold (<=12°C / WCOLD) awareness for route planner
+    const mild = walkWeatherAt([central, shatin], { tempC: 22, raining: true, districts: [{ place: "中西區", rainMm: 0 }, { place: "沙田", rainMm: 0 }, { place: "西貢", rainMm: 10 }] });
+    assert.equal(mild.adverseWalk, false, "Mild 22°C with dry start/end must not trigger adverseWalk");
+
+    const veryHot = walkWeatherAt([central, shatin], { tempC: 34, hotWarning: true, districts: [{ place: "中西區", rainMm: 0 }, { place: "沙田", rainMm: 0 }] });
+    assert.equal(veryHot.adverseWalk, true);
+    assert.equal(veryHot.hot, true);
+    assert.equal(veryHot.kind, "hot");
+    assert.equal(veryHot.walkTagTc, "酷熱需步行轉乘");
+    assert.ok(veryHot.bannerTc.includes("34°C") && veryHot.bannerTc.includes("酷熱天氣警告生效"));
+    assert.ok(thermalBannerHtml({ tempC: 34, hotWarning: true }).includes("天氣酷熱"));
+
+    const veryCold = walkWeatherAt([central, shatin], { tempC: 11, coldWarning: true, districts: [{ place: "中西區", rainMm: 0 }, { place: "沙田", rainMm: 0 }] });
+    assert.equal(veryCold.adverseWalk, true);
+    assert.equal(veryCold.cold, true);
+    assert.equal(veryCold.kind, "cold");
+    assert.equal(veryCold.walkTagTc, "寒冷需步行轉乘");
+    assert.ok(veryCold.bannerTc.includes("11°C") && veryCold.bannerTc.includes("寒冷天氣警告生效"));
+    assert.ok(thermalBannerHtml({ tempC: 11, coldWarning: true }).includes("天氣寒冷"));
+
+    const coldRain = walkWeatherAt([central, shatin], { tempC: 10, coldWarning: true, thunderstormWarning: true, districts: [{ place: "中西區", rainMm: 5 }, { place: "沙田", rainMm: 0 }] });
+    assert.equal(coldRain.adverseWalk, true);
+    assert.equal(coldRain.raining, true);
+    assert.equal(coldRain.cold, true);
+    assert.ok(coldRain.bannerTc.includes("中西區") && coldRain.bannerTc.includes("雷暴警告") && coldRain.bannerTc.includes("寒冷"));
+  });
+
+  it("Photo 2.1: sign ROI detector isolates KMB circular head, recovers 287D/274 OCR variants, and matches nearby stops", () => {
+    // 1. Route OCR recovery preserves suffix letters & rejects 2-char noise / license plates
+    const ev1 = extractPhotoEvidence("Z74 2B7D");
+    assert.ok(ev1.routes.includes("274"), "Z74 must recover 274");
+    assert.ok(ev1.routes.includes("287D"), "2B7D must recover 287D without corrupting trailing D");
+    const ev2 = extractPhotoEvidence("2870");
+    assert.ok(ev2.routes.includes("287D"), "4-digit condensed OCR 2870 must recover 287D");
+    const evNoise = extractPhotoEvidence("UG 2389 1O I0 SLOW");
+    assert.equal(evNoise.routes.length, 0, "License plate UG 2389 and 2-char noise 1O/I0 must not invent routes");
+
+    // 2. Nearby single-route match (e.g. 恆泰路 274/287D at 10m) is no longer dropped by score < 30
+    const hangTai = store.GROUPS.find((g) => g.nameTc.includes("恆泰路") && store.groupRouteNos[g.idx].has("287D"));
+    assert.ok(hangTai, "Expected 恆泰路 group serving 287D in data.json");
+    const singleHit = rankPhotoCandidates("287D", { lat: hangTai.lat, lng: hangTai.lng, accuracy: 15 });
+    assert.ok(singleHit.candidates.length > 0 && singleHit.candidates[0].g.idx === hangTai.idx, "Single nearby route must match 恆泰路");
+    assert.equal(singleHit.candidates[0].strong, true, "Clean nearby route hit within 80m should be strong");
+    const bothHit = rankPhotoCandidates("274 287D", { lat: hangTai.lat, lng: hangTai.lng, accuracy: 15 });
+    assert.equal(bothHit.candidates[0].g.idx, hangTai.idx);
+    assert.equal(bothHit.candidates[0].strong, true);
+
+    // 3. Synthetic street scene (grey sky + KMB crimson sign with white panel & black text + red timetable + yellow bus)
+    const W = 160, H = 213;
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    const fillRect = (x0, y0, x1, y1, r, g, b) => {
+      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
+          const i = (y * W + x) * 4;
+          rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = 255;
+        }
+      }
+    };
+    fillRect(0, 0, W, H, 185, 190, 195); // overcast sky
+    fillRect(0, 110, W, H, 70, 72, 74); // road
+    // Yellow school bus (middle-left)
+    fillRect(24, 92, 82, 152, 200, 170, 40);
+    fillRect(30, 102, 76, 120, 40, 40, 45);
+    // Tall red timetable frame below sign
+    fillRect(74, 88, 92, 175, 125, 38, 38);
+    fillRect(78, 94, 88, 168, 175, 155, 115);
+    // KMB circular sign head at top-center (x: 68..96, y: 24..64)
+    fillRect(68, 24, 96, 64, 125, 35, 38); // crimson red head
+    fillRect(71, 34, 93, 52, 225, 225, 225); // white route panel
+    fillRect(74, 38, 80, 48, 25, 25, 25); // black digits "274"
+    fillRect(83, 38, 91, 48, 25, 25, 25); // black digits "287D"
+
+    const rois = findSignRegionsFromRgba(rgba, W, H);
+    assert.ok(rois.length >= 1, "Must detect KMB sign head ROI");
+    assert.equal(rois[0].kind, "red", "Top ROI must be the red KMB sign head (not yellow bus)");
+    const cx = rois[0].x + rois[0].w / 2;
+    const cy = rois[0].y + rois[0].h / 2;
+    assert.ok(cx > 0.42 && cx < 0.62 && cy > 0.12 && cy < 0.32, `Top ROI center (${cx.toFixed(2)}, ${cy.toFixed(2)}) must target the KMB circular sign head`);
+
+    // 4. Night-time KMB sign under warm streetlight (dark sky + maroon red head + dim warm-beige route panel)
+    const nightRgba = new Uint8ClampedArray(W * H * 4);
+    const fillNight = (x0, y0, x1, y1, r, g, b) => {
+      for (let y = Math.max(0, y0); y < Math.min(H, y1); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(W, x1); x++) {
+          const i = (y * W + x) * 4;
+          nightRgba[i] = r; nightRgba[i + 1] = g; nightRgba[i + 2] = b; nightRgba[i + 3] = 255;
+        }
+      }
+    };
+    fillNight(0, 0, W, H, 28, 26, 24); // dark night sky & buildings
+    fillNight(54, 48, 108, 92, 92, 36, 32); // night-lit maroon KMB circular sign head
+    fillNight(60, 58, 102, 78, 128, 118, 96); // dim warm-beige route panel under streetlamp
+    fillNight(64, 62, 74, 72, 32, 30, 28); // dark route text blocks
+    fillNight(80, 62, 96, 72, 32, 30, 28);
+    const nightRois = findSignRegionsFromRgba(nightRgba, W, H);
+    assert.ok(nightRois.length >= 1 && nightRois[0].kind === "red", "Must detect night-lit maroon KMB sign head");
+    const ncx = nightRois[0].x + nightRois[0].w / 2;
+    const ncy = nightRois[0].y + nightRois[0].h / 2;
+    assert.ok(ncx > 0.40 && ncx < 0.62 && ncy > 0.22 && ncy < 0.44, `Night ROI center (${ncx.toFixed(2)}, ${ncy.toFixed(2)}) must target the KMB sign head`);
+
+    // 5. Pole-code extraction, jsQR SRI integrity, GPS-scoped fuzzy route + partial English name matching, and poleCode QR/OCR match
+    assert.equal(extractPoleCode("德信中學 (MA133)", ""), "MA133");
+    assert.equal(extractPoleCode("德信中學（ST204）", ""), "ST204");
+    assert.equal(JSQR_SRI, "sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx");
+    assert.equal(isOcrConfusableRoute("43K", "43X"), true);
+    assert.equal(isOcrConfusableRoute("2860", "286D"), true);
+    assert.equal(isOcrConfusableRoute("999", "43X"), false);
+
+    const takSun = store.GROUPS.find((g) => g.nameTc === "德信中學");
+    assert.ok(takSun, "Expected 德信中學 stop group");
+    // Even with blurred route tokens ("43K" -> 43X, "2860" -> 286D) + partial English ("TAK SUN"), GPS-scoped match nails 德信中學
+    const fuzzyHit = rankPhotoCandidates("43K 2860 TAK SUN", { lat: takSun.lat, lng: takSun.lng, accuracy: 20 });
+    assert.ok(fuzzyHit.candidates.length > 0 && fuzzyHit.candidates[0].g.idx === takSun.idx, "GPS-scoped fuzzy match must identify 德信中學");
+    assert.equal(fuzzyHit.candidates[0].strong, true);
+
+    // Pole code exact match (OCR + QR) when poleCode is populated on a stop
+    const firstKmbMember = store.STOPS[takSun.members[0]];
+    const origPole = firstKmbMember.poleCode;
+    firstKmbMember.poleCode = "MA133";
+    try {
+      const poleOcr = rankPhotoCandidates("MA133", null);
+      assert.equal(poleOcr.candidates[0]?.g.idx, takSun.idx);
+      assert.equal(poleOcr.candidates[0]?.codeMatch, true);
+      const poleQr = matchQrStopCandidates(["https://app.kmb.hk/?bsi=MA133"]);
+      assert.equal(poleQr.length, 1);
+      assert.equal(poleQr[0].g.idx, takSun.idx);
+    } finally {
+      firstKmbMember.poleCode = origPole;
+    }
   });
 });

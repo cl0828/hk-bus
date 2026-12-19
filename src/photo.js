@@ -4,6 +4,31 @@ import { registerCleanup, state } from "./state.js";
 import { ensurePhotoIndices, nearestGroups, store } from "./store.js";
 import { esc, fold, haversineM } from "./utils.js";
 
+export const JSQR_SRI = "sha384-b5Ya4Bq3qCyz39m2ISh+4DxjAIljdeFwK/BsXLuj9gugaNwAcj/ia15fxNZL9Nlx";
+
+const OCR_CONFUSABLE_GROUPS = ["0OQDC", "1IL7T", "2Z", "38B9", "4AH", "5S6", "6G8", "XK", "PRF"];
+const GENERIC_EN_WORDS = new Set([
+  "ROAD", "STREET", "ESTATE", "HOUSE", "STATION", "CENTRE", "CENTER", "PLAZA", "GARDEN",
+  "COURT", "TOWER", "BLOCK", "PHASE", "NORTH", "SOUTH", "EAST", "WEST", "BUS", "STOP",
+  "TERMINUS", "INTERCHANGE", "AVENUE", "DRIVE", "LANE", "PATH", "PARK", "BUILDING",
+  "MALL", "SQUARE", "VILLAGE", "BUILDING", "HALL", "SCHOOL", "HOSPITAL", "MARKET",
+]);
+
+export function isOcrConfusableRoute(ocrToken, routeNo) {
+  if (!ocrToken || !routeNo || ocrToken.length !== routeNo.length || routeNo.length < 3) return false;
+  if (!/\d/.test(ocrToken)) return false;
+  let diffs = 0;
+  for (let i = 0; i < routeNo.length; i++) {
+    const a = ocrToken[i], b = routeNo[i];
+    if (a === b) continue;
+    diffs++;
+    if (diffs > 1) return false;
+    const ok = OCR_CONFUSABLE_GROUPS.some((g) => g.includes(a) && g.includes(b));
+    if (!ok) return false;
+  }
+  return diffs === 1;
+}
+
 // ---- Photo evidence extraction & candidate ranking (pure; unit-testable) ----
 function photoRouteWeight(routeNo) {
   const count = store.routeGroupCount.get(routeNo) || 999;
@@ -12,6 +37,37 @@ function photoRouteWeight(routeNo) {
 
 export function photoRouteNormalise(token) {
   return token.replace(/[OQD]/g, "0").replace(/[IL|]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
+}
+
+// Recover OCR-confused route tokens while preserving valid HK route prefix/suffix letters
+// (e.g. "2B7D" -> "287D", "2870" -> "287D", "Z74" -> "274") without turning 2-char noise like "1O" into "10".
+export function photoRouteVariants(token) {
+  const out = new Set();
+  if (!token || token.length < 2 || token.length > 5 || !/\d/.test(token)) return out;
+  out.add(token);
+  const normDigits = (s) => s.replace(/[OQ]/g, "0").replace(/[IL|]/g, "1").replace(/S/g, "5").replace(/B/g, "8").replace(/Z/g, "2");
+  if (token.length >= 3) {
+    out.add(photoRouteNormalise(token));
+    // Preserve trailing letter (e.g. D/S/B/X/P/K/M) while normalizing the digit body
+    if (/[A-Z]$/.test(token)) {
+      const head = token.slice(0, -1);
+      const tail = token.slice(-1);
+      out.add(normDigits(head) + tail);
+      if (/^[A-Z]/.test(head) && head.length >= 2) out.add(head[0] + normDigits(head.slice(1)) + tail);
+    }
+    // Preserve leading prefix letter (e.g. A/B/E/H/K/M/N/P/R/S/T/W/X)
+    if (/^[A-Z]/.test(token)) {
+      out.add(token[0] + normDigits(token.slice(1)));
+    }
+    // HK has zero 4-digit bus routes; condensed-font trailing D/B/S often OCRs as 0/8/5 (e.g. "287D" -> "2870")
+    if (/^\d{3}[058]$/.test(token)) {
+      const swap = { 0: "D", 8: "B", 5: "S" }[token[3]];
+      if (swap) out.add(token.slice(0, 3) + swap);
+    }
+    // 2-3 digits + trailing O/Q often means suffix D (e.g. "287O" -> "287D")
+    if (/^\d{2,3}[OQ]$/.test(token)) out.add(token.slice(0, -1) + "D");
+  }
+  return out;
 }
 
 export function extractPhotoEvidence(text) {
@@ -28,12 +84,12 @@ export function extractPhotoEvidence(text) {
   const consider = (token) => {
     if (!token || !/\d/.test(token)) return;
     if (token.length <= 5) {
-      addRoute(token);
-      addRoute(photoRouteNormalise(token));
+      for (const v of photoRouteVariants(token)) addRoute(v);
     }
-    for (const m of token.matchAll(/[A-Z]?\d{1,3}[A-Z]/g)) {
-      addRoute(m[0]);
-      addRoute(photoRouteNormalise(m[0]));
+    if (token.length <= 8) {
+      for (const m of token.matchAll(/[A-Z]?\d{1,3}[A-Z]/g)) {
+        for (const v of photoRouteVariants(m[0])) addRoute(v);
+      }
     }
     if (/^[A-Z]{2}\d{3}$/.test(token)) poleCodes.add(token);
     if (token.length >= 4) codeTokens.add(token);
@@ -63,10 +119,11 @@ export function extractPhotoEvidence(text) {
           : null;
   const cjk = fold(String(text || "")).replace(/[^\u4e00-\u9fff]/g, "");
   const enTokens = new Set(tokens);
-  return { routes: [...routes], poleCodes: [...poleCodes], codeTokens, operator, cjk, upper, enTokens };
+  const rawRouteTokens = [...new Set(tokens.filter((t) => t.length >= 3 && t.length <= 5 && /\d/.test(t)))];
+  return { routes: [...routes], poleCodes: [...poleCodes], codeTokens, operator, cjk, upper, enTokens, rawRouteTokens };
 }
 
-function photoNameScore(g, ev) {
+function photoNameScore(g, ev, nearby = false) {
   let score = 0;
   const nameTc = g.cjkName;
   if (nameTc.length >= 2 && ev.cjk.includes(nameTc)) score = Math.max(score, 60);
@@ -86,6 +143,14 @@ function photoNameScore(g, ev) {
   }
   if (g.upperEn.length >= 4 && ev.upper.includes(g.upperEn)) score = Math.max(score, 50);
   else if (g.enWords.length >= 2 && g.enWords.every((w) => ev.enTokens.has(w))) score = Math.max(score, 40);
+  else if (nearby && g.enWords.length >= 2) {
+    // GPS-scoped partial English stop name match (e.g. "HANG TAI" for "HANG TAI ROAD", "TAK SUN" for "TAK SUN SECONDARY SCHOOL")
+    const matchedEn = g.enWords.filter((w) => ev.enTokens.has(w));
+    const distinctive = matchedEn.filter((w) => w.length >= 3 && !GENERIC_EN_WORDS.has(w));
+    if (distinctive.length >= 2 || (distinctive.length >= 1 && distinctive[0].length >= 5)) {
+      score = Math.max(score, 32);
+    }
+  }
   return score;
 }
 
@@ -98,36 +163,56 @@ export function rankPhotoCandidates(text, loc) {
   const { GROUPS, STOPS, groupRouteNos } = store;
 
   for (const g of GROUPS) {
-    const codeMatch = g.members.some((m) => {
-      const id = STOPS[m].stopId.toUpperCase();
-      return id.length >= 4 && ev.codeTokens.has(id);
-    });
-    const nameScore = photoNameScore(g, ev);
-    const routesHere = groupRouteNos[g.idx];
-    const matchedRoutes = ev.routes.filter((n) => routesHere.has(n));
     let distM = null;
     if (loc) {
       distM = Math.round(Math.min(...g.members.map((m) => haversineM(loc.lat, loc.lng, STOPS[m].lat, STOPS[m].lng))));
     }
     const nearby = distM != null && distM <= 500;
+    const veryClose = distM != null && distM <= 250;
+    const poleMatch = ev.poleCodes.length > 0 && g.members.some((m) => {
+      const pc = STOPS[m].poleCode;
+      return pc && ev.poleCodes.includes(pc);
+    });
+    const codeMatch = poleMatch || g.members.some((m) => {
+      const id = STOPS[m].stopId.toUpperCase();
+      return id.length >= 4 && ev.codeTokens.has(id);
+    });
+    const nameScore = photoNameScore(g, ev, veryClose);
+    const routesHere = groupRouteNos[g.idx];
+    const matchedRoutes = ev.routes.filter((n) => routesHere.has(n));
+    // GPS-scoped fuzzy route recovery strictly within 250 m (e.g. "43K" -> "43X", "2860" -> "286D")
+    const fuzzyRoutes = [];
+    if (veryClose && ev.rawRouteTokens.length) {
+      const already = new Set(matchedRoutes);
+      for (const rt of routesHere) {
+        if (already.has(rt)) continue;
+        if (ev.rawRouteTokens.some((tok) => isOcrConfusableRoute(tok, rt))) {
+          fuzzyRoutes.push(rt);
+          already.add(rt);
+        }
+      }
+    }
+    const allMatchedRoutes = fuzzyRoutes.length ? [...matchedRoutes, ...fuzzyRoutes] : matchedRoutes;
     const eligible =
       codeMatch
       || nameScore >= 40
       || matchedRoutes.length >= 2
-      || (matchedRoutes.length === 1 && (nameScore >= 25 || nearby))
+      || (allMatchedRoutes.length >= 1 && (nameScore >= 25 || nearby))
       || (nameScore >= 25 && distM != null && distM <= 1000);
     if (!eligible) continue;
     let score = nameScore;
     if (codeMatch) score += 100;
     score += Math.min(60, matchedRoutes.reduce((sum, n) => sum + photoRouteWeight(n), 0));
+    score += Math.min(28, fuzzyRoutes.reduce((sum, n) => sum + Math.round(photoRouteWeight(n) * 0.7), 0));
     if (matchedRoutes.length >= 2 && matchedRoutes.length === readRoutes.size) score += 15;
-    if (readRoutes.size >= 2 && matchedRoutes.length === 0) score -= 20;
-    else if (readRoutes.size === 1 && matchedRoutes.length === 0) score -= 8;
+    if (readRoutes.size >= 2 && allMatchedRoutes.length === 0) score -= 20;
+    else if (readRoutes.size === 1 && allMatchedRoutes.length === 0) score -= 8;
     if (ev.operator) score += g.cos.includes(ev.operator) ? 8 : -15;
-    if (score < 30 && !codeMatch) continue;
+    const closeRouteHit = allMatchedRoutes.length >= 1 && veryClose;
+    if (score < 30 && !codeMatch && !closeRouteHit) continue;
     const strongPhoto =
       codeMatch
-      || (nameScore >= 50 && matchedRoutes.length >= 1)
+      || (nameScore >= 50 && allMatchedRoutes.length >= 1)
       || (matchedRoutes.length >= 3 && matchedRoutes.length === readRoutes.size);
     if (loc && distM != null && !strongPhoto) {
       const farLimit = Math.max(3000, Math.min(10000, (loc.accuracy || 0) * 4));
@@ -138,14 +223,20 @@ export function rankPhotoCandidates(text, loc) {
       ? 16 * Math.exp(-distM / 300) * (loc.accuracy > 100 ? Math.max(0.35, 100 / loc.accuracy) : 1)
       : 0;
     const reasons = [];
-    if (codeMatch) reasons.push("編號吻合");
+    if (poleMatch) reasons.push("站柱編號吻合");
+    else if (codeMatch) reasons.push("編號吻合");
     if (nameScore >= 40) reasons.push("站名吻合");
     else if (nameScore >= 25) reasons.push("站名部分吻合");
-    if (matchedRoutes.length) reasons.push(`相入面 ${matchedRoutes.join("、")} 停呢站`);
+    if (allMatchedRoutes.length) reasons.push(`相入面 ${allMatchedRoutes.join("、")} 停呢站`);
     scored.push({
-      g, score, codeMatch, nameScore, matchedRoutes, distM, reasons,
+      g, score, codeMatch, nameScore, matchedRoutes: allMatchedRoutes, distM, reasons,
       adjusted: score + bonus,
-      strong: strongPhoto || nameScore >= 60 || (matchedRoutes.length >= 2 && (distM == null || distM <= 1000)),
+      strong:
+        strongPhoto
+        || nameScore >= 60
+        || (allMatchedRoutes.length >= 2 && (distM == null || distM <= 1000))
+        || (allMatchedRoutes.length >= 1 && nameScore >= 32 && veryClose)
+        || (matchedRoutes.length >= 1 && matchedRoutes.length === readRoutes.size && distM != null && distM <= 80),
     });
   }
   scored.sort((a, b) => {
@@ -156,32 +247,41 @@ export function rankPhotoCandidates(text, loc) {
   return { candidates: scored.slice(0, 6), droppedFar, evidence: ev };
 }
 
-// Match bus-stop QR code payloads (KMB 16-hex stop IDs, CTB 6-digit stop IDs, or URLs containing stop/stopId params)
+// Match bus-stop QR code payloads (KMB 16-hex stop IDs, KMB 5-char pole codes, CTB 6-digit stop IDs, or operator QR URLs)
 // directly against store.STOPS -> store.GROUPS in <1 ms (Stage 0 before OCR).
 export function matchQrStopCandidates(qrValues, loc = null) {
   if (!Array.isArray(qrValues) || !qrValues.length) return [];
   const { STOPS, groupByStopIdx } = store;
   const candidateStopIds = new Set();
+  const candidatePoleCodes = new Set();
   for (const raw of qrValues) {
     const s = String(raw || "").trim();
     if (!s) continue;
     // Direct stop / stopId / bsi query param in operator QR URLs
     for (const m of s.matchAll(/(?:stop(?:_?id)?|bsi)[=/]([A-Z0-9]{4,20})/gi)) {
-      candidateStopIds.add(m[1].toUpperCase());
+      const code = m[1].toUpperCase();
+      candidateStopIds.add(code);
+      if (/^[A-Z]{2}\d{3}$/.test(code)) candidatePoleCodes.add(code);
     }
     // KMB 16-character uppercase hex stop IDs anywhere in QR payload
     for (const m of s.matchAll(/\b([0-9A-F]{16})\b/gi)) {
       candidateStopIds.add(m[1].toUpperCase());
     }
+    // KMB 5-char pole codes (e.g. MA133) anywhere in QR payload
+    for (const m of s.matchAll(/\b([A-Z]{2}\d{3})\b/gi)) {
+      candidatePoleCodes.add(m[1].toUpperCase());
+    }
     // Plain 6-digit CTB stop ID payload
     if (/^\d{6}$/.test(s)) candidateStopIds.add(s);
   }
-  if (!candidateStopIds.size) return [];
+  if (!candidateStopIds.size && !candidatePoleCodes.size) return [];
 
   const matchedGroups = new Map();
   for (let i = 0; i < STOPS.length; i++) {
     const st = STOPS[i];
-    if (!candidateStopIds.has(st.stopId.toUpperCase())) continue;
+    const hit = candidateStopIds.has(st.stopId.toUpperCase())
+      || (st.poleCode && candidatePoleCodes.has(st.poleCode));
+    if (!hit) continue;
     const g = groupByStopIdx.get(i);
     if (!g || matchedGroups.has(g.idx)) continue;
     const distM = loc ? Math.round(haversineM(loc.lat, loc.lng, st.lat, st.lng)) : null;
@@ -200,27 +300,193 @@ export function matchQrStopCandidates(qrValues, loc = null) {
   return [...matchedGroups.values()].sort((a, b) => (a.distM ?? 1e9) - (b.distM ?? 1e9));
 }
 
-// ---- Fast staged OCR preprocessing & worker management (Photo 2.0) ----
-function photoVariantCanvas(bmp, { crop = null, maxPx = 1024, invert = false, binarize = false } = {}) {
+// ---- Fast Bus-Stop Sign ROI Detector (pure, <4 ms on 160px thumbnail) ----
+export function findSignRegionsFromRgba(rgba, width, height) {
+  if (!rgba || width < 16 || height < 16) return [];
+  const cell = 4;
+  const gw = Math.ceil(width / cell);
+  const gh = Math.ceil(height / cell);
+  const masks = {
+    red: new Uint8Array(gw * gh),
+    yellow: new Uint8Array(gw * gh),
+    blue: new Uint8Array(gw * gh),
+  };
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = gy * cell;
+    const y1 = Math.min(height, y0 + cell);
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = gx * cell;
+      const x1 = Math.min(width, x0 + cell);
+      let rCnt = 0, yCnt = 0, bCnt = 0;
+      for (let y = y0; y < y1; y++) {
+        let idx = (y * width + x0) * 4;
+        for (let x = x0; x < x1; x++, idx += 4) {
+          const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+          if (r > 55 && r > g * 1.32 && r > b * 1.35 && r - g > 16 && r - b > 18) rCnt++;
+          else if (r > 140 && g > 115 && b < 95 && r - b > 55 && g - b > 35) yCnt++;
+          else if (b > 80 && b > r * 1.35 && b - r > 25 && b >= g * 1.02) bCnt++;
+        }
+      }
+      const ci = gy * gw + gx;
+      if (rCnt >= 3) masks.red[ci] = 1;
+      if (yCnt >= 3) masks.yellow[ci] = 1;
+      if (bCnt >= 3) masks.blue[ci] = 1;
+    }
+  }
+
+  const rawBoxes = [];
+  const qx = new Int16Array(gw * gh);
+  const qy = new Int16Array(gw * gh);
+  for (const kind of ["red", "yellow", "blue"]) {
+    const mask = masks[kind];
+    const vis = new Uint8Array(gw * gh);
+    for (let gy = 0; gy < gh; gy++) {
+      for (let gx = 0; gx < gw; gx++) {
+        const start = gy * gw + gx;
+        if (!mask[start] || vis[start]) continue;
+        let head = 0, tail = 0;
+        qx[tail] = gx; qy[tail] = gy; tail++;
+        vis[start] = 1;
+        let minX = gx, maxX = gx, minY = gy, maxY = gy, cells = 0;
+        while (head < tail) {
+          const cx = qx[head], cy = qy[head]; head++;
+          cells++;
+          if (cx < minX) minX = cx;
+          if (cx > maxX) maxX = cx;
+          if (cy < minY) minY = cy;
+          if (cy > maxY) maxY = cy;
+          for (let dy = -1; dy <= 1; dy++) {
+            const ny = cy + dy;
+            if (ny < 0 || ny >= gh) continue;
+            for (let dx = -1; dx <= 1; dx++) {
+              if (!dx && !dy) continue;
+              const nx = cx + dx;
+              if (nx < 0 || nx >= gw) continue;
+              const ni = ny * gw + nx;
+              if (mask[ni] && !vis[ni]) {
+                vis[ni] = 1;
+                qx[tail] = nx; qy[tail] = ny; tail++;
+              }
+            }
+          }
+        }
+        if (cells < 4) continue;
+        const px0 = minX * cell, py0 = minY * cell;
+        const px1 = Math.min(width, (maxX + 1) * cell), py1 = Math.min(height, (maxY + 1) * cell);
+        const w = (px1 - px0) / width;
+        const h = (py1 - py0) / height;
+        const area = w * h;
+        if (w < 0.07 || h < 0.05 || area < 0.005 || area > 0.5) continue;
+        const cxFrac = (px0 + px1) / (2 * width);
+        const cyFrac = (py0 + py1) / (2 * height);
+        if (cyFrac > 0.82) continue;
+
+        let whitePx = 0, darkPx = 0, boxPx = 0;
+        for (let y = py0; y < py1; y++) {
+          let idx = (y * width + px0) * 4;
+          for (let x = px0; x < px1; x++, idx += 4) {
+            const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            const sat = Math.max(r, g, b) - Math.min(r, g, b);
+            if (lum > 88 && sat < 72) whitePx++;
+            if (lum < 75) darkPx++;
+            boxPx++;
+          }
+        }
+        const whiteRatio = boxPx ? whitePx / boxPx : 0;
+        const darkRatio = boxPx ? darkPx / boxPx : 0;
+        const aspect = w / Math.max(h, 0.001);
+        let score = 0;
+        if (kind === "red") {
+          score += whiteRatio >= 0.12 && darkRatio >= 0.03 ? 45 : whiteRatio >= 0.08 ? 22 : 6;
+        } else if (kind === "yellow") {
+          score += darkRatio >= 0.05 ? 32 : 10;
+        } else {
+          score += whiteRatio >= 0.08 ? 34 : 10;
+        }
+        score += cyFrac < 0.52 ? 28 : cyFrac < 0.68 ? 10 : -15;
+        score += Math.max(0, 18 - Math.abs(cxFrac - 0.5) * 45);
+        score += aspect >= 0.55 && aspect <= 2.3 ? 22 : aspect < 0.45 ? -10 : -8;
+        if (score < 32) continue;
+
+        const padX = Math.max(0.025, w * 0.14);
+        const padY = Math.max(0.025, h * 0.14);
+        const x = Math.max(0, px0 / width - padX);
+        const y = Math.max(0, py0 / height - padY);
+        const x2 = Math.min(1, px1 / width + padX);
+        const y2 = Math.min(1, py1 / height + padY);
+        rawBoxes.push({ x, y, w: x2 - x, h: y2 - y, kind, score });
+      }
+    }
+  }
+  rawBoxes.sort((a, b) => b.score - a.score);
+  const picked = [];
+  for (const b of rawBoxes) {
+    const overlaps = picked.some((p) => {
+      const ix = Math.max(0, Math.min(b.x + b.w, p.x + p.w) - Math.max(b.x, p.x));
+      const iy = Math.max(0, Math.min(b.y + b.h, p.y + p.h) - Math.max(b.y, p.y));
+      const inter = ix * iy;
+      const uni = b.w * b.h + p.w * p.h - inter;
+      return uni > 0 && inter / uni > 0.35;
+    });
+    if (!overlaps) picked.push(b);
+    if (picked.length >= 2) break;
+  }
+  return picked;
+}
+
+function detectSignRegions(bmp) {
+  try {
+    const aw = Math.min(160, Math.max(32, bmp.width));
+    const ah = Math.max(32, Math.round((bmp.height * aw) / Math.max(bmp.width, 1)));
+    const canvas = document.createElement("canvas");
+    canvas.width = aw;
+    canvas.height = ah;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, aw, ah);
+    const { data } = ctx.getImageData(0, 0, aw, ah);
+    return findSignRegionsFromRgba(data, aw, ah);
+  } catch {
+    return [];
+  }
+}
+
+// ---- Fast staged OCR preprocessing & worker management (Photo 2.1) ----
+function photoVariantCanvas(bmp, { crop = null, maxPx = 1024, maxUpscale = 2, invert = false, binarize = false, sharpen = false } = {}) {
   const sx = crop ? Math.round(bmp.width * crop.x) : 0;
   const sy = crop ? Math.round(bmp.height * crop.y) : 0;
   const sw = crop ? Math.round(bmp.width * crop.w) : bmp.width;
   const sh = crop ? Math.round(bmp.height * crop.h) : bmp.height;
-  const scale = Math.min(2, maxPx / Math.max(sw, 1));
+  const scale = Math.min(maxUpscale, maxPx / Math.max(sw, sh, 1));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(sw * scale));
-  canvas.height = Math.max(1, Math.round(sh * scale));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingEnabled = true;
+  if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+  const img = ctx.getImageData(0, 0, w, h);
   const d = img.data;
   const hist = new Array(256).fill(0);
-  const gray = new Uint8ClampedArray(canvas.width * canvas.height);
+  let gray = new Uint8ClampedArray(w * h);
   for (let i = 0, p = 0; i < d.length; i += 4, p++) {
-    const v = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    gray[p] = v;
-    hist[v]++;
+    gray[p] = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
   }
+  if (sharpen && w >= 8 && h >= 8) {
+    const out = new Uint8ClampedArray(gray.length);
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 1; x < w - 1; x++) {
+        const p = row + x;
+        const v = 5 * gray[p] - gray[p - 1] - gray[p + 1] - gray[p - w] - gray[p + w];
+        out[p] = v < 0 ? 0 : v > 255 ? 255 : v;
+      }
+    }
+    gray = out;
+  }
+  for (let p = 0; p < gray.length; p++) hist[gray[p]]++;
   const total = gray.length;
   let lo = 0, hi = 255, acc = 0;
   for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= total * 0.02) { lo = v; break; } }
@@ -254,15 +520,21 @@ function photoVariantCanvas(bmp, { crop = null, maxPx = 1024, invert = false, bi
 }
 
 let tesseractLoadPromise = null;
+let jsQrLoadPromise = null;
 let photoEngWorkerPromise = null;
 let photoChiWorkerPromise = null;
 let activeObjectUrl = null;
+let activePhotoBmp = null;
 
 function revokeActivePhotoUrl() {
   if (activeObjectUrl) {
     try { URL.revokeObjectURL(activeObjectUrl); } catch { /* ignore */ }
     activeObjectUrl = null;
   }
+  if (activePhotoBmp && typeof activePhotoBmp.close === "function") {
+    try { activePhotoBmp.close(); } catch { /* ignore */ }
+  }
+  activePhotoBmp = null;
 }
 
 function ensureTesseractLoaded() {
@@ -279,6 +551,24 @@ function ensureTesseractLoaded() {
     });
   }
   return tesseractLoadPromise;
+}
+
+// Lightweight pure-JS QR fallback (~45 KB gzip) for iOS Safari where native BarcodeDetector is unavailable.
+function ensureJsQrLoaded() {
+  if (typeof window === "undefined") return Promise.resolve(false);
+  if (typeof window.jsQR === "function") return Promise.resolve(true);
+  if (!jsQrLoadPromise) {
+    jsQrLoadPromise = new Promise((resolve) => {
+      const s = document.createElement("script");
+      s.src = "https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js";
+      s.integrity = JSQR_SRI;
+      s.crossOrigin = "anonymous";
+      s.onload = () => resolve(typeof window.jsQR === "function");
+      s.onerror = () => { jsQrLoadPromise = null; resolve(false); };
+      document.head.appendChild(s);
+    });
+  }
+  return jsQrLoadPromise;
 }
 
 // Lightweight eng-only worker (~1.8 MB) pre-warmed as soon as user opens 📷 影相搵站.
@@ -301,25 +591,122 @@ function getChiWorker() {
   return photoChiWorkerPromise;
 }
 
-async function photoOcrRead(canvas, { lang = "eng", routesOnly = false } = {}) {
+async function photoOcrRead(canvas, { lang = "eng", routesOnly = false, psm = "11" } = {}) {
   const worker = lang === "chi" ? await getChiWorker() : await getEngWorker();
   await worker.setParameters({
-    tessedit_pageseg_mode: "11",
+    tessedit_pageseg_mode: psm,
     tessedit_char_whitelist: routesOnly ? "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" : "",
   });
   const { data } = await worker.recognize(canvas);
   return data.text || "";
 }
 
-async function detectQrCodes(bmp) {
-  if (typeof window === "undefined" || typeof window.BarcodeDetector !== "function") return [];
+function scanJsQrCrop(bmp, crop, maxPx = 680) {
+  if (typeof window.jsQR !== "function") return null;
   try {
-    const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
-    const hits = await detector.detect(bmp);
-    return (hits || []).map((h) => h.rawValue).filter(Boolean);
+    const sx = crop ? Math.round(bmp.width * crop.x) : 0;
+    const sy = crop ? Math.round(bmp.height * crop.y) : 0;
+    const sw = crop ? Math.round(bmp.width * crop.w) : bmp.width;
+    const sh = crop ? Math.round(bmp.height * crop.h) : bmp.height;
+    const scale = Math.min(1.5, maxPx / Math.max(sw, sh, 1));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+    const img = ctx.getImageData(0, 0, w, h);
+    const hit = window.jsQR(img.data, w, h, { inversionAttempts: "attemptBoth" });
+    return hit?.data || null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+async function detectQrCodes(bmp, focusCrop = null) {
+  if (typeof window === "undefined") return [];
+  if (typeof window.BarcodeDetector === "function") {
+    try {
+      const detector = new window.BarcodeDetector({ formats: ["qr_code"] });
+      const hits = await detector.detect(bmp);
+      const vals = (hits || []).map((h) => h.rawValue).filter(Boolean);
+      if (vals.length) return vals;
+    } catch { /* fall through to jsQR */ }
+  }
+  const ok = await ensureJsQrLoaded();
+  if (!ok) return [];
+  const found = new Set();
+  const crops = focusCrop
+    ? [focusCrop, null]
+    : [null, { x: 0.14, y: 0.28, w: 0.72, h: 0.64 }];
+  for (const c of crops) {
+    const val = scanJsQrCrop(bmp, c, 700);
+    if (val) { found.add(val); break; }
+  }
+  return [...found];
+}
+
+function clampCrop(crop) {
+  const w = Math.max(0.16, Math.min(0.95, crop.w));
+  const h = Math.max(0.14, Math.min(0.92, crop.h));
+  const x = Math.max(0, Math.min(1 - w, crop.x));
+  const y = Math.max(0, Math.min(1 - h, crop.y));
+  return { x, y, w, h, kind: crop.kind || "manual" };
+}
+
+function buildSignPasses(bmp, rois, manualCrop = null) {
+  const passes = [];
+  const addSplitZoneFor = (roi, isManual = false) => {
+    const isRed = roi.kind === "red";
+    const isBlue = roi.kind === "blue";
+    // Pass A: Full focused sign head (black-on-white route list panel & pole code)
+    passes.push({
+      label: isManual ? "放大辨識框內路線編號中…" : "放大辨識站牌路線編號中…",
+      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 940, maxUpscale: 3.5, binarize: !isBlue, invert: isBlue, sharpen: true }),
+      lang: "eng", routesOnly: false, psm: "6", isRoi: true,
+    });
+    // Pass B: Split-zone inverted bottom strip (white-on-red / white-on-dark stop name like HANG TAI ROAD / TAK SUN)
+    const nameStrip = clampCrop({ x: roi.x, y: roi.y + roi.h * 0.56, w: roi.w, h: roi.h * 0.44 });
+    passes.push({
+      label: "反色加強辨識站名及彩色路線牌中…",
+      make: () => photoVariantCanvas(bmp, { crop: isRed || isManual ? nameStrip : roi, maxPx: 900, maxUpscale: 3.5, invert: roi.kind !== "yellow", sharpen: true }),
+      lang: "eng", routesOnly: false, psm: "6", isRoi: true,
+    });
+    // Pass C: Full focused sign contrast-stretched (non-binarized) for colored plates (681P red, A41P orange, NA40 black)
+    passes.push({
+      label: "補充辨識彩色路線編號中…",
+      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 940, maxUpscale: 3.5, invert: isBlue, sharpen: true }),
+      lang: "eng", routesOnly: false, psm: "11", isRoi: true,
+    });
+  };
+
+  if (manualCrop) {
+    addSplitZoneFor(manualCrop, true);
+    passes.push({
+      label: "進階辨識框內中文站名中…（首次需載入中文資料）",
+      make: () => photoVariantCanvas(bmp, { crop: manualCrop, maxPx: 1024, maxUpscale: 3.5, invert: true, sharpen: true }),
+      lang: "chi", routesOnly: false, psm: "6", isRoi: true,
+    });
+    return passes;
+  }
+
+  if (rois[0]) addSplitZoneFor(rois[0], false);
+  if (rois[1]) {
+    const r1 = rois[1];
+    passes.push({
+      label: "辨識第二個站牌區域中…",
+      make: () => photoVariantCanvas(bmp, { crop: r1, maxPx: 920, maxUpscale: 3.5, binarize: r1.kind !== "blue", invert: r1.kind === "blue", sharpen: true }),
+      lang: "eng", routesOnly: false, psm: "6", isRoi: true,
+    });
+  }
+  const upperCrop = { x: 0.06, y: 0.02, w: 0.88, h: 0.58 };
+  const centre = { x: 0.08, y: 0.02, w: 0.84, h: 0.72 };
+  passes.push(
+    { label: "快速辨識上半部站牌中…", make: () => photoVariantCanvas(bmp, { crop: upperCrop, maxPx: 1280, sharpen: true }), lang: "eng", routesOnly: false, psm: "11", isRoi: false },
+    { label: "進階辨識中文站名中…（首次需載入中文資料）", make: () => photoVariantCanvas(bmp, { crop: rois[0] || centre, maxPx: 1024, maxUpscale: rois[0] ? 3 : 2, invert: rois[0]?.kind === "red", sharpen: true }), lang: "chi", routesOnly: false, psm: rois[0] ? "6" : "11", isRoi: Boolean(rois[0]) },
+  );
+  return passes;
 }
 
 function renderScanningNearby(loc) {
@@ -332,61 +719,116 @@ function renderScanningNearby(loc) {
   bindGroupCards(zone, "返回搜尋");
 }
 
-async function handlePhoto(file) {
-  if (!file) return;
-  const out = document.getElementById("photoresult");
-  if (!out) return;
-  revokeActivePhotoUrl();
-  const url = URL.createObjectURL(file);
-  activeObjectUrl = url;
-  registerCleanup(revokeActivePhotoUrl);
+function photoStageHtml(url, focusBox) {
+  const box = clampCrop(focusBox);
+  return `<div class="photo-stage" id="photostage">
+    <img class="preview" src="${url}" alt="巴士站牌相片" draggable="false">
+    <div class="photo-roi-box" id="photoroibox" role="region" aria-label="站牌對焦框" style="left:${(box.x * 100).toFixed(2)}%;top:${(box.y * 100).toFixed(2)}%;width:${(box.w * 100).toFixed(2)}%;height:${(box.h * 100).toFixed(2)}%"></div>
+  </div>
+  <div class="photo-focus-bar" id="photofocusbar">
+    <span class="dim small" style="flex:1;min-width:170px">點相片或拖拉黃框對準站牌：</span>
+    <button type="button" class="btn2" data-roisize="0.28" aria-label="細框">小</button>
+    <button type="button" class="btn2" data-roisize="0.44" aria-label="中框">中</button>
+    <button type="button" class="btn2" data-roisize="0.64" aria-label="大框">大</button>
+    <button type="button" class="btn" id="photorescan" aria-label="重新辨識黃框內站牌">🔍 辨識框內站牌</button>
+  </div>`;
+}
 
+function bindPhotoFocusStage(container, focusBox, onRescan) {
+  const stage = container.querySelector("#photostage");
+  const boxEl = container.querySelector("#photoroibox");
+  if (!stage || !boxEl) return;
+  const applyBox = () => {
+    const c = clampCrop(focusBox);
+    focusBox.x = c.x; focusBox.y = c.y; focusBox.w = c.w; focusBox.h = c.h;
+    boxEl.style.left = `${(c.x * 100).toFixed(2)}%`;
+    boxEl.style.top = `${(c.y * 100).toFixed(2)}%`;
+    boxEl.style.width = `${(c.w * 100).toFixed(2)}%`;
+    boxEl.style.height = `${(c.h * 100).toFixed(2)}%`;
+  };
+  let drag = null;
+  boxEl.addEventListener("pointerdown", (e) => {
+    e.stopPropagation();
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    drag = {
+      id: e.pointerId,
+      startX: e.clientX, startY: e.clientY,
+      origX: focusBox.x, origY: focusBox.y,
+      rectW: rect.width, rectH: rect.height,
+    };
+    try { boxEl.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  });
+  boxEl.addEventListener("pointermove", (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    focusBox.x = drag.origX + (e.clientX - drag.startX) / drag.rectW;
+    focusBox.y = drag.origY + (e.clientY - drag.startY) / drag.rectH;
+    applyBox();
+  });
+  const endDrag = (e) => {
+    if (drag && e.pointerId === drag.id) drag = null;
+  };
+  boxEl.addEventListener("pointerup", endDrag);
+  boxEl.addEventListener("pointercancel", endDrag);
+
+  stage.addEventListener("click", (e) => {
+    if (e.target === boxEl) return;
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const cx = (e.clientX - rect.left) / rect.width;
+    const cy = (e.clientY - rect.top) / rect.height;
+    focusBox.x = cx - focusBox.w / 2;
+    focusBox.y = cy - focusBox.h / 2;
+    applyBox();
+  });
+
+  container.querySelectorAll("[data-roisize]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sz = parseFloat(btn.dataset.roisize) || 0.44;
+      const cx = focusBox.x + focusBox.w / 2;
+      const cy = focusBox.y + focusBox.h / 2;
+      focusBox.w = sz;
+      focusBox.h = Math.min(0.85, sz * 0.95);
+      focusBox.x = cx - focusBox.w / 2;
+      focusBox.y = cy - focusBox.h / 2;
+      applyBox();
+    });
+  });
+
+  container.querySelector("#photorescan")?.addEventListener("click", () => {
+    onRescan(clampCrop(focusBox));
+  });
+}
+
+async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusBox = null }) {
   const started = Date.now();
   let cancelled = false;
-  let stageText = "快速辨識站牌中…";
-  out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片"><p class="dim" id="photostatus">${esc(stageText)}</p><button class="btn2" id="photocancel">取消</button><div id="photonearby"></div>`;
+  let stageText = manualCrop ? "放大辨識框內站牌中…" : "快速辨識站牌中…";
+
+  const rois = manualCrop ? [] : detectSignRegions(bmp);
+  const activeBox = clampCrop(manualCrop || focusBox || rois[0] || { x: 0.24, y: 0.08, w: 0.52, h: 0.42 });
+
+  out.innerHTML = `${photoStageHtml(url, activeBox)}<p class="dim" id="photostatus">${esc(stageText)}</p><button class="btn2" id="photocancel">取消</button><div id="photonearby"></div>`;
+  const existingLoc = getUserLoc();
+  if (existingLoc) renderScanningNearby(existingLoc);
+
   const tick = setInterval(() => {
     const s = document.getElementById("photostatus");
     if (s) s.textContent = `${stageText} 已等 ${Math.round((Date.now() - started) / 1000)} 秒`;
   }, 1000);
-  registerCleanup(() => { cancelled = true; clearInterval(tick); });
+  const stopTick = () => { cancelled = true; clearInterval(tick); };
+  registerCleanup(stopTick);
 
   document.getElementById("photocancel")?.addEventListener("click", () => {
-    cancelled = true;
-    clearInterval(tick);
+    stopTick();
     revokeActivePhotoUrl();
     out.innerHTML = `<p class="dim">已取消。可以再影，或者直接搜尋站名。</p>`;
   });
 
-  startLocWatch();
-  const existingLoc = getUserLoc();
-  if (existingLoc) renderScanningNearby(existingLoc);
-  const locReady = existingLoc
-    ? Promise.resolve(existingLoc)
-    : new Promise((resolve) => {
-        if (!navigator.geolocation) return resolve(null);
-        const timer = setTimeout(() => resolve(getUserLoc()), 2500);
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            clearTimeout(timer);
-            const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading, accuracy: pos.coords.accuracy };
-            setUserLoc(loc);
-            if (!cancelled) renderScanningNearby(loc);
-            resolve(loc);
-          },
-          () => { clearTimeout(timer); resolve(getUserLoc()); },
-          { enableHighAccuracy: true, maximumAge: 15000, timeout: 2500 },
-        );
-      });
-
-  let bmp = null;
   try {
-    bmp = await createImageBitmap(file).catch(() => null);
-    if (!bmp) throw new Error("badimage");
+    // Stage 0 (~50-200 ms): QR code scan (native BarcodeDetector or iPhone jsQR fallback)
+    const qrValues = await detectQrCodes(bmp, manualCrop);
     if (cancelled) return;
-
-    // Stage 0 (<50 ms): Instant QR code scan on bus stop pole
-    const qrValues = await detectQrCodes(bmp);
     const qrHits = qrValues.length ? matchQrStopCandidates(qrValues, getUserLoc()) : [];
     if (qrHits.length) {
       const loc = await locReady;
@@ -394,38 +836,58 @@ async function handlePhoto(file) {
       clearInterval(tick);
       if (cancelled) return;
       const secs = ((Date.now() - started) / 1000).toFixed(1);
-      out.innerHTML = `<img class="preview" src="${url}" alt="巴士站牌相片">
+      out.innerHTML = `${photoStageHtml(url, activeBox)}
         <p class="dim small">QR Code 辨識完成（${secs} 秒）。</p>
         <p class="small bold">已配對以下車站：</p>
         ${finalQr.map(({ g, distM, reasons }) => groupCardHtml(g, `<span class="small accent" style="display:block">${esc(reasons.join(" · "))}${distM != null ? ` · 距離你約 ${distM} 米` : ""}</span>`)).join("")}`;
       bindGroupCards(out, "返回搜尋");
+      bindPhotoFocusStage(out, activeBox, (nextBox) => {
+        if (activePhotoBmp) runPhotoScan({ out, url, bmp: activePhotoBmp, locReady, manualCrop: nextBox, focusBox: nextBox });
+      });
       return;
     }
 
-    // Staged fast OCR: 2 lightweight eng-only 1024px passes first (~1s each), lazy chi_tra only as fallback.
-    const centre = { x: 0.08, y: 0.02, w: 0.84, h: 0.82 };
-    const passes = [
-      { label: "快速辨識路線編號及英文站名中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024 }), lang: "eng", routesOnly: false },
-      { label: "反色加強辨識彩色路線牌中…", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024, invert: true }), lang: "eng", routesOnly: true },
-      { label: "進階辨識中文站名中…（首次需載入中文資料）", make: () => photoVariantCanvas(bmp, { crop: centre, maxPx: 1024 }), lang: "chi", routesOnly: false },
-    ];
-    let text = "";
-    let ranked = rankPhotoCandidates(text, getUserLoc());
+    // Stage 1+: Split-zone focused OCR (middle route panel + inverted bottom stop-name strip)
+    const passes = buildSignPasses(bmp, rois, manualCrop);
+    const betterRank = (a, b) => {
+      const ca = a?.candidates?.[0], cb = b?.candidates?.[0];
+      if (!ca && !cb) return (b?.evidence?.routes?.length || 0) > (a?.evidence?.routes?.length || 0) ? b : a;
+      if (!ca) return b;
+      if (!cb) return a;
+      if (Boolean(cb.strong) !== Boolean(ca.strong)) return cb.strong ? b : a;
+      return cb.adjusted > ca.adjusted ? b : a;
+    };
+
+    let roiText = "";
+    let allText = "";
+    let bestRanked = rankPhotoCandidates("", getUserLoc());
     for (let i = 0; i < passes.length; i++) {
       const pass = passes[i];
       if (cancelled) return;
       stageText = pass.label;
       const status = document.getElementById("photostatus");
       if (status) status.textContent = stageText;
-      text += "\n" + (await photoOcrRead(pass.make(), { lang: pass.lang, routesOnly: pass.routesOnly }));
-      // Wait for GPS after Pass 1 so nearby GPS + route numbers can exit early without loading heavy chi_tra!
+      const passText = await photoOcrRead(pass.make(), { lang: pass.lang, routesOnly: pass.routesOnly, psm: pass.psm });
+      if (pass.isRoi) roiText += "\n" + passText;
+      allText += "\n" + passText;
       const curLoc = i === 0 ? await locReady : (getUserLoc() || await locReady);
-      ranked = rankPhotoCandidates(text, curLoc);
-      if (ranked.candidates[0]?.strong) break;
+      bestRanked = betterRank(bestRanked, rankPhotoCandidates(passText, curLoc));
+      if (pass.isRoi) bestRanked = betterRank(bestRanked, rankPhotoCandidates(roiText, curLoc));
+      bestRanked = betterRank(bestRanked, rankPhotoCandidates(allText, curLoc));
+      if (bestRanked.candidates[0]?.strong) break;
     }
     if (cancelled) return;
     const loc = await locReady;
-    ranked = rankPhotoCandidates(text, loc);
+    let ranked = bestRanked;
+    if (loc) {
+      ranked = betterRank(
+        roiText ? rankPhotoCandidates(roiText, loc) : rankPhotoCandidates("", loc),
+        rankPhotoCandidates(allText, loc),
+      );
+      if (bestRanked.candidates[0]?.strong && (!ranked.candidates[0]?.strong || bestRanked.candidates[0].adjusted >= ranked.candidates[0].adjusted)) {
+        ranked = bestRanked;
+      }
+    }
     clearInterval(tick);
     const secs = ((Date.now() - started) / 1000).toFixed(1);
     const ev = ranked.evidence;
@@ -433,7 +895,7 @@ async function handlePhoto(file) {
       ev.routes.length ? `路線 ${ev.routes.join("、")}` : null,
       ev.poleCodes.length ? `站柱編號 ${ev.poleCodes.join("、")}` : null,
     ].filter(Boolean).join(" · ");
-    let html = `<img class="preview" src="${url}" alt="巴士站牌相片">
+    let html = `${photoStageHtml(url, activeBox)}
       <p class="dim small">辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : "。讀唔到清楚嘅路線編號"}。</p>`;
     if (ranked.candidates.length) {
       html += `<p class="small bold">可能係以下車站，請揀返啱嗰個：</p>`
@@ -443,7 +905,7 @@ async function handlePhoto(file) {
           )
           .join("");
     } else {
-      html += `<p class="small" role="status">讀唔清楚，唔敢亂估係邊個站${ranked.droppedFar ? "（讀到嘅字只配對到距離你好遠嘅車站，同你而家位置唔吻合，所以冇顯示）" : ""}。請再影：企近啲、令站牌佔畫面一半以上、影埋站名同路線牌、避開反光同巴士廣告；或者直接搜尋站名。</p>`;
+      html += `<p class="small" role="status">讀唔清楚，唔敢亂估係邊個站${ranked.droppedFar ? "（讀到嘅字只配對到距離你好遠嘅車站，同你而家位置唔吻合，所以冇顯示）" : ""}。可點相片移動上方黃框對準站牌再撳「🔍 辨識框內站牌」，或者直接搜尋站名。</p>`;
       if (loc) {
         const near = nearestGroups(loc.lat, loc.lng, 400, 5);
         if (near.length) {
@@ -454,14 +916,51 @@ async function handlePhoto(file) {
     }
     out.innerHTML = html;
     bindGroupCards(out, "返回搜尋");
+    bindPhotoFocusStage(out, activeBox, (nextBox) => {
+      if (activePhotoBmp) runPhotoScan({ out, url, bmp: activePhotoBmp, locReady, manualCrop: nextBox, focusBox: nextBox });
+    });
   } catch {
     clearInterval(tick);
     if (!cancelled) out.innerHTML = `<p class="err">文字辨識未能載入（需要網絡下載辨識資料），請直接搜尋站名。</p>`;
-  } finally {
-    if (bmp && typeof bmp.close === "function") {
-      try { bmp.close(); } catch { /* ignore */ }
-    }
   }
+}
+
+async function handlePhoto(file) {
+  if (!file) return;
+  const out = document.getElementById("photoresult");
+  if (!out) return;
+  revokeActivePhotoUrl();
+  const url = URL.createObjectURL(file);
+  activeObjectUrl = url;
+  registerCleanup(revokeActivePhotoUrl);
+
+  startLocWatch();
+  const existingLoc = getUserLoc();
+  const locReady = existingLoc
+    ? Promise.resolve(existingLoc)
+    : new Promise((resolve) => {
+        if (!navigator.geolocation) return resolve(null);
+        const timer = setTimeout(() => resolve(getUserLoc()), 2500);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            clearTimeout(timer);
+            const loc = { lat: pos.coords.latitude, lng: pos.coords.longitude, heading: pos.coords.heading, accuracy: pos.coords.accuracy };
+            setUserLoc(loc);
+            if (document.getElementById("photonearby")) renderScanningNearby(loc);
+            resolve(loc);
+          },
+          () => { clearTimeout(timer); resolve(getUserLoc()); },
+          { enableHighAccuracy: true, maximumAge: 15000, timeout: 2500 },
+        );
+      });
+
+  const bmp = await createImageBitmap(file).catch(() => null);
+  if (!bmp) {
+    out.innerHTML = `<p class="err">未能讀取相片，請重試或直接搜尋站名。</p>`;
+    return;
+  }
+  activePhotoBmp = bmp;
+  await runPhotoScan({ out, url, bmp, locReady });
 }
 
 export function renderPhotoSearch(zone, onToggle) {
@@ -471,15 +970,16 @@ export function renderPhotoSearch(zone, onToggle) {
     zone.innerHTML = "";
     return;
   }
-  // Pre-warm lightweight eng worker & GPS while user aims the camera
+  // Pre-warm lightweight eng worker (+ jsQR on iOS Safari without BarcodeDetector) & GPS while user aims the camera
   if (typeof window !== "undefined" && /^https?:$/.test(window.location?.protocol || "")) {
     getEngWorker().catch(() => {});
+    if (typeof window.BarcodeDetector !== "function") ensureJsQrLoaded().catch(() => {});
   }
   startLocWatch();
   zone.innerHTML = `<div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="font-size:16px;margin:0">📷 影相搵站</h2><button type="button" class="accent bold" id="photoclose" aria-label="收起影相搵站">收起 ▴</button></div>
     <div id="photobody">
-      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌（或站牌 QR Code），即刻睇呢站班次。影清楚路線編號同站名，避免反光。</p>
+      <p class="dim small" style="line-height:1.7;margin:10px 0 14px">影低巴士站牌（或站牌 QR Code），系統會自動對焦站牌辨識路線同站名；亦可以點相片移動黃框手動對焦。</p>
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <div id="photoresult"></div>
     </div>

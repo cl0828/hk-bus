@@ -18,7 +18,7 @@ import { peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
 import { setRefreshTimer, state, triggerRender } from "../state.js";
 import { store } from "../store.js";
 import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
-import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, trafficHtml } from "../weather.js";
+import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, thermalBannerHtml, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 function basisTag(basis) {
@@ -64,7 +64,8 @@ function customWeatherHtml() {
       })
       .catch(() => {});
   }
-  const signalHtml = signalBannerHtml(getWeatherCache()?.data);
+  const wData = getWeatherCache()?.data;
+  const signalHtml = signalBannerHtml(wData) + thermalBannerHtml(wData);
   if (!cards.length) return signalHtml;
   return `${signalHtml}<div aria-label="沿途天氣（起點、轉車站、目的地）" style="margin:14px 0"><p class="small bold" style="margin:0">🌦️ 沿途天氣（天文台地區雨量）</p>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px">

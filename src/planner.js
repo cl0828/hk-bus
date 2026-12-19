@@ -17,7 +17,7 @@ import {
   mapLimit,
   parseHktDateTimeLocal,
 } from "./utils.js";
-import { fetchTrafficNews, fetchWeather, trafficForStops } from "./weather.js";
+import { fetchTrafficNews, fetchWeather, trafficForStops, walkWeatherAt } from "./weather.js";
 
 const legRideCache = createLruMap(25000);
 export function clearPlannerCache() {
@@ -731,7 +731,10 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
     loadNotices(),
     loadBbi(),
   ]);
-  const raining = nearTerm && (weather?.raining ?? false);
+  const walkWeather = nearTerm ? walkWeatherAt([fromPoint, toPoint], weather) : walkWeatherAt([], null);
+  const raining = walkWeather.raining;
+  const adverseWalk = walkWeather.adverseWalk;
+  const rainDistricts = walkWeather.rainDistricts;
   const ctx = { now, mode: planMode, traffic: nearTerm ? traffic : [] };
   const candidates = generateCandidates(planFrom, planTo);
 
@@ -866,7 +869,7 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
         nextDeps: [], nextDepFlags: [], totalFare: 0, fareComplete: true,
         depart, arrive, durationMin: route.walkMin, waitMin: 0, totalMin: route.walkMin,
         walkOnly: true, transfers: 0, basis: "walk", late: false,
-        rainWalk: raining && route.distM > 200, bbiNote: false, trafficAlerts: [], noticeWarnings: [],
+        rainWalk: adverseWalk && route.distM > 200, bbiNote: false, trafficAlerts: [], noticeWarnings: [],
       });
     }
   }
@@ -893,10 +896,11 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
   const nonWalk = evaluated.filter((o) => !hasTransferWalk(o));
   const walkOpts = evaluated.filter(hasTransferWalk);
   let finalOptions;
-  if (raining) {
+  if (adverseWalk) {
     const bestNonWalk = nonWalk.length ? Math.min(...nonWalk.map((o) => o.totalMin)) : Infinity;
     const bestWalk = walkOpts.length ? Math.min(...walkOpts.map((o) => o.totalMin)) : Infinity;
-    if (nonWalk.length && bestWalk + 30 >= bestNonWalk) finalOptions = nonWalk;
+    const hideThreshold = raining ? 30 : 15;
+    if (nonWalk.length && bestWalk + hideThreshold >= bestNonWalk) finalOptions = nonWalk;
     else { walkOpts.forEach((o) => { o.rainWalk = true; }); finalOptions = [...nonWalk, ...walkOpts]; }
   } else if (nonWalk.length) {
     const bestTime = Math.min(...nonWalk.map((o) => o.totalMin));
@@ -958,9 +962,12 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
   return {
     options: finalOptions,
     raining,
+    adverseWalk,
+    rainDistricts,
+    walkWeather,
     messageTc: null,
     noServiceCount,
-    weatherNoteTc: raining && weather ? `現正落雨：${weather.rainSummaryTc}` : null,
+    weatherNoteTc: adverseWalk ? walkWeather.bannerTc : null,
   };
 }
 
@@ -1018,7 +1025,7 @@ export function transferBuffers(opt) {
   return out;
 }
 
-export function planCompareRisks(opt, label, fare) {
+export function planCompareRisks(opt, label, fare, walkWeather = null) {
   const risks = [];
   const busLegs = opt.legs.filter((l) => l.kind === "bus");
   busLegs.forEach((l, i) => {
@@ -1030,8 +1037,12 @@ export function planCompareRisks(opt, label, fare) {
   const tight = transferBuffers(opt).find((b) => b != null && b < 3);
   if (tight != null) risks.push(`${label} 轉車緩衝只得約 ${tight} 分鐘，時間緊迫，前面一遲就可能接唔到下一程。`);
   const walkM = opt.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
-  if (!opt.walkOnly && walkM >= 400) risks.push(`${label} 要步行約 ${walkM} 米，落雨或攞住重嘢會幾辛苦。`);
-  if (opt.rainWalk) risks.push(`${label} 落雨要步行${opt.walkOnly ? "全程" : "轉乘"}，會淋雨。`);
+  if (!opt.walkOnly && walkM >= 400) risks.push(`${label} 要步行約 ${walkM} 米，落雨、酷熱、寒冷或攞住重嘢會幾辛苦。`);
+  if (opt.rainWalk) {
+    const cond = walkWeather?.shortCondTc || "落雨";
+    const effect = walkWeather?.walkEffectTc || "會淋雨";
+    risks.push(`${label} ${cond}要步行${opt.walkOnly ? "全程" : "轉乘"}，${effect}。`);
+  }
   if (!opt.walkOnly && fare == null) risks.push(`${label} 車費不詳，實際收費要上車先知。`);
   else if (busLegs.some((l) => l.fareKind === "cap")) risks.push(`${label} 車費只係上限估算（≤），實際可能較平。`);
   if (opt.noticeWarnings.some((w) => w.kind === "suspended")) risks.push(`${label} 有上／落車站暫停使用，要改用其他車站。`);

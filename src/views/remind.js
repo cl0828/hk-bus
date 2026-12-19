@@ -72,25 +72,48 @@ function paintAlightTracking($app, r) {
     showStopAlightModal(r.route, r.destTc, alight.nameTc, true, stopTracking);
   };
 
-  if (!userLoc || locStatus !== "ok") {
-    $app.innerHTML = `<div style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:18px 20px calc(24px + env(safe-area-inset-bottom));background:var(--bg)" role="alert" aria-live="polite">
-      <button type="button" class="accent bold" id="alightback" aria-label="返回落車提醒" style="margin-bottom:8px">← 返回</button>
-      <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
-      <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
-      <div class="card" style="text-align:center;padding:22px">
-        <p class="dim small bold" style="margin:0">位置</p>
-        <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0">位置不明</p>
-        <p class="bold warn-text">未取得 GPS，唔會觸發提醒</p>
-        ${locStatus === "denied" ? `<p class="dim small">未有開啟定位。請喺瀏覽器／電話設定允許定位，取得位置後會自動顯示而家／下一站。</p>` : ""}
-        ${locStatus === "unavailable" ? `<p class="dim small">此裝置未能提供定位。</p>` : ""}
-        ${locStatus === "locating" || locStatus === "idle" ? `<p class="dim small" role="status">正在取得 GPS 位置…</p>` : ""}
-        <p class="dim small bold" style="margin:18px 0 0">目的地</p>
-        <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(alight.nameTc)}</p>
+  const trackKey = `${r.idx}|${state.alightSeqSel}`;
+  let trackEl = document.getElementById("alighttrack");
+  if (!trackEl || trackEl.getAttribute("data-key") !== trackKey) {
+    $app.innerHTML = `<div id="alighttrack" data-key="${trackKey}" style="position:fixed;inset:0;height:100dvh;z-index:1500;display:flex;flex-direction:column;background:var(--bg)" role="alert" aria-live="polite">
+      <div id="alightflash" aria-hidden="true" style="position:absolute;inset:0;z-index:0;pointer-events:none"></div>
+      <div id="alightscroll" style="position:relative;z-index:1;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:calc(14px + env(safe-area-inset-top)) 20px 18px">
+        <button type="button" class="accent bold" id="alightback" aria-label="返回落車提醒" style="margin-bottom:8px">← 返回</button>
+        <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
+        <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
+        <div id="alighthero"></div>
+        <div id="alightstops"></div>
       </div>
-      <button type="button" id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>
+      <div style="position:relative;z-index:1;flex:none;padding:10px 20px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--border);background:var(--bg)">
+        <button type="button" id="alightstop" aria-label="停止提醒" style="width:100%;min-height:60px;border-radius:14px;background:#b3261e;color:#fff;font-size:22px;font-weight:900">⏹ 停止提醒</button>
+      </div>
     </div>`;
     document.getElementById("alightback")?.addEventListener("click", pauseTracking);
     document.getElementById("alightstop")?.addEventListener("click", confirmStopTracking);
+    trackEl = document.getElementById("alighttrack");
+  }
+
+  const flashEl = document.getElementById("alightflash");
+  const heroEl = document.getElementById("alighthero");
+  const stopsEl = document.getElementById("alightstops");
+
+  if (!userLoc || locStatus !== "ok") {
+    if (flashEl) flashEl.className = "";
+    const noGpsHtml = `<div class="card" style="text-align:center;padding:22px">
+      <p class="dim small bold" style="margin:0">位置</p>
+      <p style="font-size:38px;font-weight:900;line-height:1.2;margin:6px 0">位置不明</p>
+      <p class="bold warn-text">未取得 GPS，唔會觸發提醒</p>
+      ${locStatus === "denied" ? `<p class="dim small">未有開啟定位。請喺瀏覽器／電話設定允許定位，取得位置後會自動顯示而家／下一站。</p>` : ""}
+      ${locStatus === "unavailable" ? `<p class="dim small">此裝置未能提供定位。</p>` : ""}
+      ${locStatus === "locating" || locStatus === "idle" ? `<p class="dim small" role="status">正在取得 GPS 位置…</p>` : ""}
+      <p class="dim small bold" style="margin:18px 0 0">目的地</p>
+      <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(alight.nameTc)}</p>
+    </div>`;
+    if (heroEl && heroEl.innerHTML !== noGpsHtml) heroEl.innerHTML = noGpsHtml;
+    if (stopsEl && stopsEl.innerHTML !== "") {
+      stopsEl.innerHTML = "";
+      stopsEl.setAttribute("data-seq", "");
+    }
     return;
   }
 
@@ -112,11 +135,9 @@ function paintAlightTracking($app, r) {
   const etaMin = arrived ? 0 : estimateAlightRemainingMin(r, curSeq, state.alightSeqSel, dist);
   const etaClock = etaMin > 0 ? clockOf(new Date(Date.now() + etaMin * 60000)) : null;
 
-  $app.innerHTML = `<div style="position:fixed;inset:0;z-index:1500;overflow:auto;padding:18px 20px calc(24px + env(safe-area-inset-bottom));background:var(--bg)" role="alert" aria-live="polite">${urgent || arrived ? `<div aria-hidden="true" class="alight-flash" style="position:fixed;inset:0;z-index:-1;pointer-events:none"></div>` : ""}
-    <button type="button" class="accent bold" id="alightback" aria-label="返回落車提醒" style="margin-bottom:8px">← 返回</button>
-    <p style="text-align:center;font-size:18px;font-weight:800;margin:0">${esc(r.route)} 往${esc(r.destTc)} · 落車提醒</p>
-    <p class="dim small" style="text-align:center">只畫面提示，冇聲 · 請保持 app 開住、畫面亮住</p>
-    ${userLoc.accuracy > 100 ? `<p class="card bold small">GPS 精確度約 ${Math.round(userLoc.accuracy)} 米，較差 — 下一站只係估算，請同時睇車上顯示。</p>` : ""}
+  if (flashEl) flashEl.className = urgent || arrived ? "alight-flash" : "";
+
+  const heroHtml = `${userLoc.accuracy > 100 ? `<p class="card bold small">GPS 精確度約 ${Math.round(userLoc.accuracy)} 米，較差 — 下一站只係估算，請同時睇車上顯示。</p>` : ""}
     ${arrived ? `<p style="text-align:center;font-size:48px;font-weight:900;line-height:1.2">到站喇！<span style="display:block;font-size:32px">${esc(alight.nameTc)}</span><span style="display:block;font-size:20px">請落車</span></p>`
       : warn ? `<p style="text-align:center;font-size:40px;font-weight:900;line-height:1.25">⚠️ 準備落車<span style="display:block;font-size:24px">仲有 ${remaining} 站 · ${esc(alight.nameTc)}</span></p>` : ""}
     <div class="card" style="text-align:center;padding:22px">
@@ -126,12 +147,14 @@ function paintAlightTracking($app, r) {
       <p class="accent" style="font-size:32px;font-weight:900;line-height:1.2;margin:6px 0;overflow-wrap:anywhere">${esc(next.nameTc)}</p>
       <p class="bold" style="font-size:18px;margin-bottom:4px">去 ${esc(alight.nameTc)} 仲有 ${remaining} 站 · 約 ${dist} 米</p>
       ${etaMin > 0 ? `<p class="accent bold" style="font-size:18px;margin:0">預計約 ${etaMin} 分鐘到站（約 ${etaClock}）</p>` : ""}
-    </div>
-    <div>${stops.filter((st) => st.seq <= state.alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === state.alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("")}</div>
-    <button type="button" id="alightstop" aria-label="停止提醒" style="position:sticky;bottom:16px;width:100%;min-height:72px;border-radius:16px;background:#b3261e;color:#fff;font-size:26px;font-weight:900;margin:20px 0">⏹ 停止提醒</button>
-  </div>`;
-  document.getElementById("alightback")?.addEventListener("click", pauseTracking);
-  document.getElementById("alightstop")?.addEventListener("click", confirmStopTracking);
+    </div>`;
+  if (heroEl && heroEl.innerHTML !== heroHtml) heroEl.innerHTML = heroHtml;
+
+  const seqSig = `${curSeq}|${state.alightSeqSel}`;
+  if (stopsEl && stopsEl.getAttribute("data-seq") !== seqSig) {
+    stopsEl.innerHTML = stops.filter((st) => st.seq <= state.alightSeqSel).map((st) => `<div class="card" style="padding:8px 12px;margin:6px 0;${st.seq === curSeq ? "background:var(--accent);color:var(--on-accent);font-weight:900" : st.seq === state.alightSeqSel ? "border:2px solid var(--accent);font-weight:900" : st.seq < curSeq ? "color:var(--dim);text-decoration:line-through" : ""}">${st.seq}. ${esc(st.nameTc)}${st.seq === state.alightSeqSel ? " ← 落車站" : st.seq === curSeq ? " ← 而家" : ""}</div>`).join("");
+    stopsEl.setAttribute("data-seq", seqSig);
+  }
 }
 
 function alightRouteCardHtml(x) {

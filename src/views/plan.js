@@ -142,7 +142,7 @@ function planWeatherHtml() {
   const tp = endpointPoint(state.planTo);
   if (tp) cards.push({ role: "目的地", ...tp });
   const shown = state.planResult?.options?.length
-    ? rankPlanOptions(state.planResult.options, state.planSort, state.planResult.raining)
+    ? rankPlanOptions(state.planResult.options, state.planSort, state.planResult.adverseWalk ?? state.planResult.raining)
     : [];
   const selected = state.compareKeys
     .map((k) => { const index = shown.findIndex((o) => planOptionKey(o) === k); return index >= 0 ? { index, opt: shown[index] } : null; })
@@ -173,15 +173,18 @@ function planWeatherHtml() {
         <p class="bold" style="margin:2px 0;overflow-wrap:anywhere">${esc(c.nameTc)} ${r ? r.icon : ""}</p>
         <p class="dim small" style="margin:0">${c.note ? esc(c.note) : r ? `${esc(r.district)} · ${esc(r.label)}` : "天氣資料載入中／未能取得"}</p></div>`;
     }).join("")}
-    </div>${!selected.length && state.planResult?.options?.length ? `<p class="dim small">剔下面方案嘅「比較」，呢度會顯示嗰個方案嘅轉車天氣；剔兩個會並排顯示兩個。</p>` : ""}<p class="dim small">雨量係天文台地區數據，唔係逐個車站；比較方案時會一併考慮步行距離同落雨風險。</p></div>`;
+    </div>${!selected.length && state.planResult?.options?.length ? `<p class="dim small">剔下面方案嘅「比較」，呢度會顯示嗰個方案嘅轉車天氣；剔兩個會並排顯示兩個。</p>` : ""}<p class="dim small">雨量係天文台地區數據，唔係逐個車站；比較方案時會一併考慮步行距離、落雨及酷熱／寒冷天氣風險。</p></div>`;
 }
 
 function planRainWalkRisk(o) {
   const walkM = o.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
-  const raining = state.planResult?.raining;
-  if (o.walkOnly) return raining ? `全程步行 ${walkM} 米，會淋雨` : `全程步行 ${walkM} 米`;
-  if (!walkM) return raining ? "唔使步行轉乘，落雨穩陣" : "唔使步行轉乘";
-  return raining ? `步行 ${walkM} 米，會淋雨` : `步行 ${walkM} 米`;
+  const ww = state.planResult?.walkWeather;
+  const adverse = state.planResult?.adverseWalk ?? state.planResult?.raining;
+  const effect = ww?.walkEffectTc || "會淋雨";
+  const safe = ww?.safeNoteTc || "落雨穩陣";
+  if (o.walkOnly) return adverse ? `全程步行 ${walkM} 米，${effect}` : `全程步行 ${walkM} 米`;
+  if (!walkM) return adverse ? `唔使步行轉乘，${safe}` : "唔使步行轉乘";
+  return adverse ? `步行 ${walkM} 米，${effect}` : `步行 ${walkM} 米`;
 }
 
 function planCompareHtml(shown) {
@@ -203,9 +206,11 @@ function planCompareHtml(shown) {
     ["轉乘", a.walkOnly ? "不用搭車" : a.transfers === 0 ? "直達" : `${a.transfers} 次`, b.walkOnly ? "不用搭車" : b.transfers === 0 ? "直達" : `${b.transfers} 次`, a.transfers === b.transfers ? null : a.transfers < b.transfers ? 0 : 1],
     ["步行距離", `約 ${walkOf(a)} 米`, `約 ${walkOf(b)} 米`, walkOf(a) === walkOf(b) ? null : walkOf(a) < walkOf(b) ? 0 : 1],
     ["出發前等車", `約 ${a.waitMin} 分鐘`, `約 ${b.waitMin} 分鐘`, a.waitMin === b.waitMin ? null : a.waitMin < b.waitMin ? 0 : 1],
-    ["落雨／步行風險", planRainWalkRisk(a), planRainWalkRisk(b), walkOf(a) === walkOf(b) ? null : walkOf(a) < walkOf(b) ? 0 : 1],
+    ["天氣／步行風險", planRainWalkRisk(a), planRainWalkRisk(b), walkOf(a) === walkOf(b) ? null : walkOf(a) < walkOf(b) ? 0 : 1],
   ];
-  const risks = [...planCompareRisks(a, labelA, fareA), ...planCompareRisks(b, labelB, fareB)];
+  const ww = state.planResult?.walkWeather;
+  const adverse = state.planResult?.adverseWalk ?? state.planResult?.raining;
+  const risks = [...planCompareRisks(a, labelA, fareA, ww), ...planCompareRisks(b, labelB, fareB, ww)];
   const severe = (o) => transferBuffers(o).some((x) => x != null && x < 3) && o.legs.some((l) => l.kind === "bus" && l.isLast);
   const fareTextOf = (o, f) => (o.walkOnly ? "免費" : f != null ? `$${f.toFixed(1)}` : "車費不詳");
   let verdict;
@@ -215,8 +220,8 @@ function planCompareHtml(shown) {
       const walkLabel = a.walkOnly ? labelA : labelB;
       const busLabel = a.walkOnly ? labelB : labelA;
       const walkM = walkOf(a.walkOnly ? a : b);
-      verdict = state.planResult.raining
-        ? `${head}而家落雨，建議${busLabel} 搭車，唔使淋雨行 ${walkM} 米。`
+      verdict = adverse
+        ? `${head}${ww?.shortCondTc || "而家落雨"}，建議${busLabel} 搭車，唔使行 ${walkM} 米（${ww?.walkEffectTc || "會淋雨"}）。`
         : `${head}${walkLabel} 步行免費、唔使等車，時間又穩陣；建議${walkLabel}，唔想行先揀${busLabel}。`;
     } else if (a.transfers !== b.transfers) {
       const directLabel = a.transfers < b.transfers ? labelA : labelB;
@@ -253,9 +258,9 @@ function planCompareHtml(shown) {
     <div style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px" role="status" aria-label="比較總結">
       <p class="bold" style="margin:0">總結</p>
       <p class="small" style="margin:4px 0;line-height:1.65">${esc(verdict)}</p>
-      <p class="small" style="margin:4px 0;line-height:1.65">${esc(state.planResult.raining
-        ? `而家落雨：${labelA} 步行約 ${walkOf(a)} 米，${labelB} 步行約 ${walkOf(b)} 米 — 步行較少嗰個落雨較穩陣${walkOf(a) !== walkOf(b) ? `，即係${walkOf(a) < walkOf(b) ? labelA : labelB}` : ""}。`
-        : `步行風險：${labelA} 約 ${walkOf(a)} 米，${labelB} 約 ${walkOf(b)} 米；如果落雨，步行較少嗰個較穩陣。`)}</p>
+      <p class="small" style="margin:4px 0;line-height:1.65">${esc(adverse
+        ? `${ww?.shortCondTc || "而家落雨"}：${labelA} 步行約 ${walkOf(a)} 米，${labelB} 步行約 ${walkOf(b)} 米 — 步行較少嗰個較穩陣${walkOf(a) !== walkOf(b) ? `，即係${walkOf(a) < walkOf(b) ? labelA : labelB}` : ""}。`
+        : `步行風險：${labelA} 約 ${walkOf(a)} 米，${labelB} 約 ${walkOf(b)} 米；如果落雨、酷熱或寒冷，步行較少嗰個較穩陣。`)}</p>
       ${risks.length ? `<p class="small bold warn-text" style="margin:8px 0 2px">留意</p><ul class="small" style="margin:2px 0;padding-left:20px;line-height:1.65">${risks.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
       ${stale ? `<p class="small bold warn-text" role="alert">⚠️ 呢啲方案係 ${clockOf(new Date(state.planResult.evaluatedAt))} 搜尋嘅，即時班次可能已過時；出發前撳上面「↻ 重新搜尋」。</p>` : ""}
     </div></div>`;
@@ -289,7 +294,7 @@ function planCardHtml(opt, index, shown) {
   if (opt.noticeWarnings.some((w) => w.kind === "suspended")) tags.push(`<span class="tag red">⚠️ 車站暫停使用</span>`);
   else if (opt.noticeWarnings.length) tags.push(`<span class="tag amber">⚠️ 車站通告</span>`);
   if (opt.late) tags.push(`<span class="tag red">未能準時到達</span>`);
-  if (opt.rainWalk) tags.push(`<span class="tag green">落雨需步行轉乘</span>`);
+  if (opt.rainWalk) tags.push(`<span class="tag ${state.planResult?.walkWeather?.kind === "hot" ? "amber" : "green"}">${esc(state.planResult?.walkWeather?.walkTagTc || "落雨需步行轉乘")}</span>`);
   const buffers = transferBuffers(opt);
   const tightBuffer = buffers.find((b) => b != null && b < 3);
   if (tightBuffer != null) tags.push(`<span class="tag amber">⚠️ 轉車時間緊迫 · 緩衝約 ${tightBuffer} 分鐘</span>`);
@@ -342,12 +347,17 @@ function planCardHtml(opt, index, shown) {
 }
 
 function planResultsHtml() {
-  const shown = rankPlanOptions(state.planResult.options, state.planSort, state.planResult.raining);
+  const adverse = state.planResult.adverseWalk ?? state.planResult.raining;
+  const shown = rankPlanOptions(state.planResult.options, state.planSort, adverse);
   state.planResult._shown = shown;
+  const ww = state.planResult.walkWeather;
+  const weatherBannerCls = ww?.kind === "hot" ? "peak" : ww?.kind === "cold" ? "weather" : "rain";
+  const weatherBannerText = ww?.bannerTc
+    || (state.planResult.raining ? `起點／目的地現正落雨${state.planResult.rainDistricts?.length ? `（${state.planResult.rainDistricts.join("、")}）` : ""}：已優先列出直達或同站轉乘方案，步行較少嘅方案會排前啲（包括地點去車站嘅步行）；步行轉乘只會在無其他合理選擇時顯示，並會標明需步行淋雨。` : "");
   return `
     ${fareChipRowHtml()}
     ${state.planResult.peakHeading ? peakBanner(state.planResult.peakHeading, true) : ""}
-    ${state.planResult.raining ? `<p class="rain" role="status">現正落雨：已優先列出直達或同站轉乘方案，步行較少嘅方案會排前啲（包括地點去車站嘅步行）；步行轉乘只會在無其他合理選擇時顯示，並會標明需步行淋雨。</p>` : ""}
+    ${adverse && weatherBannerText ? `<p class="${weatherBannerCls}" role="status">${esc(weatherBannerText)}</p>` : ""}
     ${state.planResult.messageTc ? `<p class="card bold" role="status">${esc(state.planResult.messageTc)}</p>` : ""}
     ${!shown.length && !state.planResult.messageTc ? `<p class="dim">在所選時間找不到直達、轉車一次或轉車兩次的可行方案（可能已過尾班車，或當日沒有服務）。請試其他時間、車站或地點。</p>` : ""}
     ${shown.length && state.planResult.evaluatedAt && Date.now() - state.planResult.evaluatedAt > 180000

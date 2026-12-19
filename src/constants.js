@@ -1,6 +1,6 @@
-// Shared constants for Hong Kong Bus Routes (v4.8)
-export const APP_VERSION = "v4.8";
-export const APP_VERSION_DATE = "2026-12-17";
+// Shared constants for Hong Kong Bus Routes (v4.9)
+export const APP_VERSION = "v4.9";
+export const APP_VERSION_DATE = "2026-12-19";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 export const DATA_CACHE_KEY = "hkbus-data-cache-v1"; // legacy localStorage key (migrated to IndexedDB)
@@ -42,7 +42,7 @@ export const SPECIAL_EXACT_ROUTES = new Set(["347", "388", "101R", "102R", "73S"
 export const RACE_NOTE = "逢沙田賽馬日行走";
 const FEST_NOTE = "清明節及重陽節期間特別服務";
 const EVENT_NOTE = "活動散場特別服務";
-const snap = (fare, noteTc) => ({ fare, noteTc });
+const snap = (fare, noteTc, extra = null) => (extra ? { fare, noteTc, ...extra } : { fare, noteTc });
 
 export const SPECIAL_SNAPSHOTS = {
   // Sha Tin / Happy Valley racecourse specials.
@@ -82,6 +82,9 @@ export const SPECIAL_SNAPSHOTS = {
   "KMB|948X": snap(20.8, ""),
   "KMB|A33": snap(15.7, ""), "LWB|A33": snap(15.7, ""),
   // Resident buses.
+  "CTB|61R|O": snap(11.0, "居民巴士（NR61，不設現金及兩蚊優惠，公眾人士可乘搭）", { journeyMin: 25, rawSvc: "1111100,420,505" }),
+  "CTB|61R|I": snap(11.0, "居民巴士（NR61，不設現金及兩蚊優惠，公眾人士可乘搭）", { journeyMin: 30, rawSvc: "1111100,1060,1120" }),
+  "CTB|88R": snap(23.6, "居民巴士（NR88，非專利，不設兩蚊優惠，公眾人士可乘搭）", { journeyMin: 50 }),
   "KMB|331": snap(14.6, "居民巴士，住戶票價不同"),
   "KMB|331S": snap(15.3, "居民巴士，住戶票價不同"),
   "KMB|917": snap(37.0, "居民巴士，住戶票價不同"),
