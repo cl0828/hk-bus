@@ -1,18 +1,22 @@
-// Shared constants for Hong Kong Bus Routes (v4.10.2)
-export const APP_VERSION = "v4.10.2";
-export const APP_VERSION_DATE = "2026-12-19";
+// Shared constants for Hong Kong Bus Routes (v5.0)
+export const APP_VERSION = "v5.0";
+export const APP_VERSION_DATE = "2026-12-20";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 export const DATA_CACHE_KEY = "hkbus-data-cache-v1"; // legacy localStorage key (migrated to IndexedDB)
 export const FAV_KEY = "hkbus-favourites-v1";
+export const FAV_COL_NAMES_KEY = "hkbus-fav-colnames-v1";
 export const FAV_MAX = 5;
 export const ALIGHT_KEY = "hkbus-alight-v1";
 export const THEME_KEY = "hkbus-theme";
 export const FARE_TYPE_KEY = "hkbus-fare-type";
+export const CUSTOM_SAVED_KEY = "hkbus-custom-saved-v1";
+export const BOARD_PIN_KEY = "hkbus-board-pins-v1";
+export const STALE_ETA_KEY = "hkbus-stale-eta-v1";
 
 export const LIVE_SEARCH_DEBOUNCE_MS = 300;
 
-export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴" };
+export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴", MTRB: "港鐵巴士" };
 
 export const HK_HOLIDAYS = new Set([
   "2026-01-01", "2026-02-17", "2026-02-18", "2026-02-19", "2026-04-03", "2026-04-04",

@@ -45,6 +45,67 @@ export function bindLiveSearch(input, onQuery, onEnter) {
   };
 }
 
+// ---- Shared Smart HK Bus Route Keypad (Home, Custom Planner, Alight Reminder) ----
+export function validKeypadChars(prefixRaw, candidateRouteUps = null) {
+  const prefix = String(prefixRaw || "").trim().toUpperCase();
+  const digits = new Set();
+  const letters = new Set();
+  const list = candidateRouteUps || store.ROUTES;
+  for (const item of list) {
+    const code = typeof item === "string" ? item : item.routeUp;
+    if (!code || !code.startsWith(prefix) || code.length <= prefix.length) continue;
+    const ch = code[prefix.length];
+    if (ch >= "0" && ch <= "9") digits.add(ch);
+    else if (ch >= "A" && ch <= "Z") letters.add(ch);
+  }
+  return { digits, letters: [...letters].sort() };
+}
+
+export function keypadToggleBtnHtml(id, open, ariaLabel = "巴士路線鍵盤") {
+  return `<button type="button" class="iconbtn${open ? " on" : ""}" id="${id}" aria-expanded="${Boolean(open)}" aria-label="${esc(ariaLabel)}"><span class="ic" aria-hidden="true">🔢</span><span class="lb" aria-hidden="true">鍵盤</span></button>`;
+}
+
+export function renderRouteKeypad(zone, { open, query, inputId, keypadId = "buskeypad", routeNos = null, onChange }) {
+  if (!zone) return;
+  if (!open) {
+    zone.innerHTML = "";
+    return;
+  }
+  const q = String(query || "").trim().toUpperCase();
+  const { digits, letters } = validKeypadChars(q, routeNos);
+  const shownLetters = letters.length
+    ? letters
+    : (q ? [] : ["A", "B", "E", "H", "K", "M", "N", "P", "R", "S", "W", "X"].filter((l) => letters.includes(l)));
+  zone.innerHTML = `<div class="keypad" id="${keypadId}" role="group" aria-label="巴士路線專用鍵盤">
+    <div class="keypad-nums">
+      ${["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((d) => `<button type="button" class="kp-btn" data-kp="${d}" ${digits.has(d) ? "" : "disabled"}>${d}</button>`).join("")}
+      <button type="button" class="kp-btn fn" data-kp="CLR" ${q ? "" : "disabled"} aria-label="清除搜尋">清除</button>
+      <button type="button" class="kp-btn" data-kp="0" ${digits.has("0") ? "" : "disabled"}>0</button>
+      <button type="button" class="kp-btn fn" data-kp="BS" ${q ? "" : "disabled"} aria-label="刪除最後一字">⌫</button>
+    </div>
+    <div class="keypad-letters">
+      ${shownLetters.length
+        ? shownLetters.map((l) => `<button type="button" class="kp-btn letter" data-kp="${l}">${l}</button>`).join("")
+        : `<span class="dim small" style="grid-column:1/-1;text-align:center;padding:8px 0">無後續英文字母</span>`}
+    </div>
+  </div>`;
+  zone.querySelectorAll("[data-kp]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const k = b.dataset.kp;
+      const cur = String(query || "");
+      let next = cur;
+      if (k === "CLR") next = "";
+      else if (k === "BS") next = cur.slice(0, -1);
+      else next = (cur + k).toUpperCase();
+      const inp = inputId ? document.getElementById(inputId) : null;
+      if (inp) inp.value = next;
+      const clr = inputId ? document.getElementById(`${inputId}-clear`) : null;
+      if (clr) clr.style.display = next ? "" : "none";
+      onChange(next);
+    });
+  });
+}
+
 // ---- Fast precomputed search over groups / places / routes ----
 export function searchGroups(q) {
   const fq = flat(q);

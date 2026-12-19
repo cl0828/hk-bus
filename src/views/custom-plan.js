@@ -1,6 +1,7 @@
 // Custom Transfer Planner UI (行程規劃 → 自訂轉車)
 import { bindAlightButtons } from "../alight.js";
 import { bbiBadgeHtml, evaluateJourneyBbi } from "../bbi.js";
+import { CUSTOM_SAVED_KEY } from "../constants.js";
 import {
   computeCustomTransfer,
   connectingRoutesAtGroup,
@@ -13,13 +14,189 @@ import { clearEtaCache } from "../eta.js";
 import { bindFareChips, fareChipRowHtml } from "../fares.js";
 import { noticeHtml } from "../notices.js";
 import { defaultPlanTime } from "../planner.js";
-import { bindLiveSearch, bindRouteCards, searchFieldHtml, searchRoutes } from "../search.js";
+import { bindLiveSearch, bindRouteCards, keypadToggleBtnHtml, renderRouteKeypad, searchFieldHtml, searchRoutes } from "../search.js";
 import { peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
 import { setRefreshTimer, state, triggerRender } from "../state.js";
-import { store } from "../store.js";
-import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
+import { lsGet, lsSet } from "../storage.js";
+import { findReverseRoute, store } from "../store.js";
+import { clockOf, coChips, esc, haversineM, parseHktDateTimeLocal } from "../utils.js";
 import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, thermalBannerHtml, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
+
+const MAX_SAVED_COMBOS = 5;
+
+export function loadSavedCustomCombos() {
+  try {
+    const raw = JSON.parse(lsGet(CUSTOM_SAVED_KEY, "[]"));
+    return Array.isArray(raw) ? raw.slice(0, MAX_SAVED_COMBOS) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomCombos(list) {
+  lsSet(CUSTOM_SAVED_KEY, JSON.stringify((list || []).slice(0, MAX_SAVED_COMBOS)));
+}
+
+function serializeCustomCombo(cp) {
+  const r1 = cp.leg1RouteIdx != null ? store.ROUTES[cp.leg1RouteIdx] : null;
+  const ic1 = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
+  if (!r1 || !ic1 || !cp.leg2RouteIdxs.length) return null;
+  const l1Extras = cp.leg1ExtraRouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
+  const l2 = cp.leg2RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
+  const ic2 = cp.useLeg3 && cp.interchange2GroupIdx != null ? store.GROUPS[cp.interchange2GroupIdx] : null;
+  const l3 = cp.useLeg3 ? cp.leg3RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean) : [];
+  const alight = cp.alightGroupIdx != null ? store.GROUPS[cp.alightGroupIdx] : null;
+  const boardSt = store.STOPS[r1.stopIdxs[(cp.leg1BoardSeq || 1) - 1]];
+  const l1Label = [r1.route, ...l1Extras.map((x) => x.route)].join("/");
+  const l2Label = l2.map((x) => x.route).join("/");
+  const l3Label = l3.map((x) => x.route).join("/");
+  const label = cp.useLeg3 && ic2 && l3.length
+    ? `${l1Label} → ${ic1.nameTc} → ${l2Label} → ${ic2.nameTc} → ${l3Label}${alight ? ` → ${alight.nameTc}` : ""}`
+    : `${l1Label} → ${ic1.nameTc} → ${l2Label}${alight ? ` → ${alight.nameTc}` : ""}`;
+  return {
+    id: `${r1.key}|${ic1.nameTc}|${l2.map((x) => x.key).join(",")}|${cp.useLeg3 ? l3.map((x) => x.key).join(",") : ""}|${alight?.nameTc || ""}`,
+    label,
+    leg1Key: r1.key,
+    leg1ExtraKeys: l1Extras.map((x) => x.key),
+    boardNameTc: boardSt?.nameTc || "",
+    ic1NameTc: ic1.nameTc,
+    leg2Keys: l2.map((x) => x.key),
+    useLeg3: Boolean(cp.useLeg3 && ic2 && l3.length),
+    ic2NameTc: ic2?.nameTc || "",
+    leg3Keys: l3.map((x) => x.key),
+    alightNameTc: alight?.nameTc || "",
+  };
+}
+
+function applySavedCustomCombo(cp, item) {
+  const r1 = store.routeByKey.get(item.leg1Key);
+  if (!r1) return false;
+  const boardIdx = r1.stopIdxs.findIndex((si) => store.STOPS[si]?.nameTc === item.boardNameTc);
+  const boardSeq = boardIdx >= 0 ? boardIdx + 1 : 1;
+  const ic1Cands = interchangeCandidatesAfter(r1.idx, boardSeq).all;
+  const ic1Hit = ic1Cands.find((c) => c.nameTc === item.ic1NameTc);
+  if (!ic1Hit) return false;
+  const l2 = (item.leg2Keys || []).map((k) => store.routeByKey.get(k)?.idx).filter((x) => x != null);
+  if (!l2.length) return false;
+  cp.leg1RouteIdx = r1.idx;
+  cp.leg1ExtraRouteIdxs = (item.leg1ExtraKeys || []).map((k) => store.routeByKey.get(k)?.idx).filter((x) => x != null);
+  cp.leg1BoardSeq = boardSeq;
+  cp.interchange1GroupIdx = ic1Hit.groupIdx;
+  cp.leg2RouteIdxs = l2;
+  cp.useLeg3 = Boolean(item.useLeg3);
+  cp.interchange2GroupIdx = null;
+  cp.leg3RouteIdxs = [];
+  if (cp.useLeg3 && item.ic2NameTc) {
+    const ic2Hit = downstreamGroupsForRoutes(l2, ic1Hit.groupIdx).all.find((c) => c.nameTc === item.ic2NameTc);
+    const l3 = (item.leg3Keys || []).map((k) => store.routeByKey.get(k)?.idx).filter((x) => x != null);
+    if (ic2Hit && l3.length) {
+      cp.interchange2GroupIdx = ic2Hit.groupIdx;
+      cp.leg3RouteIdxs = l3;
+    } else {
+      cp.useLeg3 = false;
+    }
+  }
+  const finalLegs = cp.useLeg3 ? cp.leg3RouteIdxs : cp.leg2RouteIdxs;
+  const lastIc = cp.useLeg3 ? cp.interchange2GroupIdx : cp.interchange1GroupIdx;
+  const alightHit = item.alightNameTc
+    ? downstreamGroupsForRoutes(finalLegs, lastIc).all.find((c) => c.nameTc === item.alightNameTc)
+    : null;
+  cp.alightGroupIdx = alightHit ? alightHit.groupIdx : null;
+  cp.collapsed = true;
+  cp.result = null;
+  cp.error = "";
+  return true;
+}
+
+// C2: 1-tap return journey (⇅ 一撳回程) — flips 2-leg or 3-leg transfer to reverse directions & nearest opposite-side stops
+export function reverseCustomPlanState(cp) {
+  const r1 = cp.leg1RouteIdx != null ? store.ROUTES[cp.leg1RouteIdx] : null;
+  const ic1 = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
+  if (!r1 || !ic1 || !cp.leg2RouteIdxs.length) return false;
+  const oldBoardSt = store.STOPS[r1.stopIdxs[(cp.leg1BoardSeq || 1) - 1]];
+  const oldAlightG = cp.alightGroupIdx != null ? store.GROUPS[cp.alightGroupIdx] : null;
+
+  const nearestStopSeqOnRoute = (routeObj, targetLat, targetLng, maxM = 600, minSeq = 1) => {
+    let bestSeq = null, bestDist = maxM;
+    for (let i = minSeq - 1; i < routeObj.stopIdxs.length; i++) {
+      const st = store.STOPS[routeObj.stopIdxs[i]];
+      if (!st?.lat || !st?.lng) continue;
+      const d = haversineM(targetLat, targetLng, st.lat, st.lng);
+      if (d < bestDist) { bestDist = d; bestSeq = i + 1; }
+    }
+    return bestSeq;
+  };
+  const nearestGroupFromCands = (cands, targetLat, targetLng, maxM = 500) => {
+    let best = null, bestDist = maxM;
+    for (const c of cands) {
+      const g = store.GROUPS[c.groupIdx];
+      if (!g) continue;
+      const d = haversineM(targetLat, targetLng, g.lat, g.lng);
+      if (d < bestDist) { bestDist = d; best = c.groupIdx; }
+    }
+    return best;
+  };
+
+  // Build old leg chain: [leg1Routes, leg2Routes] or [leg1Routes, leg2Routes, leg3Routes]
+  const oldLeg1 = [r1, ...cp.leg1ExtraRouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean)];
+  const oldLeg2 = cp.leg2RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
+  const is3 = Boolean(cp.useLeg3 && cp.interchange2GroupIdx != null && cp.leg3RouteIdxs.length);
+  const oldLeg3 = is3 ? cp.leg3RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean) : [];
+  const oldIc2 = is3 ? store.GROUPS[cp.interchange2GroupIdx] : null;
+
+  const revList = (arr) => [...new Set(arr.map((x) => findReverseRoute(x)).filter(Boolean))];
+  const revL1 = revList(oldLeg1);
+  const revL2 = revList(oldLeg2);
+  const revL3 = is3 ? revList(oldLeg3) : [];
+
+  const newLeg1Pool = is3 ? revL3 : revL2;
+  const newLeg2Pool = is3 ? revL2 : revL1;
+  const newLeg3Pool = is3 ? revL1 : [];
+  if (!newLeg1Pool.length || !newLeg2Pool.length || (is3 && !newLeg3Pool.length)) return false;
+
+  const newR1 = newLeg1Pool[0];
+  const newBoardSeq = oldAlightG
+    ? (nearestStopSeqOnRoute(newR1, oldAlightG.lat, oldAlightG.lng, 600, 1) || 1)
+    : 1;
+  const targetIc1G = is3 ? oldIc2 : ic1;
+  const newIc1 = nearestGroupFromCands(interchangeCandidatesAfter(newR1.idx, newBoardSeq).all, targetIc1G.lat, targetIc1G.lng, 600);
+  if (newIc1 == null) return false;
+
+  // Keep only reversed connecting routes that actually serve newIc1 (or fallback to all reversed)
+  const conn2Ids = new Set(connectingRoutesAtGroup(newIc1, []).map((x) => x.r.idx));
+  const filteredL2 = newLeg2Pool.map((x) => x.idx).filter((idx) => conn2Ids.has(idx));
+  const finalL2 = filteredL2.length ? filteredL2 : newLeg2Pool.map((x) => x.idx);
+
+  let newIc2 = null;
+  let finalL3 = [];
+  if (is3) {
+    newIc2 = nearestGroupFromCands(downstreamGroupsForRoutes(finalL2, newIc1).all, ic1.lat, ic1.lng, 600);
+    if (newIc2 == null) return false;
+    const conn3Ids = new Set(connectingRoutesAtGroup(newIc2, []).map((x) => x.r.idx));
+    const filteredL3 = newLeg3Pool.map((x) => x.idx).filter((idx) => conn3Ids.has(idx));
+    finalL3 = filteredL3.length ? filteredL3 : newLeg3Pool.map((x) => x.idx);
+  }
+
+  const finalLegIdxs = is3 ? finalL3 : finalL2;
+  const lastIc = is3 ? newIc2 : newIc1;
+  const newAlight = oldBoardSt
+    ? nearestGroupFromCands(downstreamGroupsForRoutes(finalLegIdxs, lastIc).all, oldBoardSt.lat, oldBoardSt.lng, 600)
+    : null;
+
+  cp.leg1RouteIdx = newR1.idx;
+  cp.leg1ExtraRouteIdxs = newLeg1Pool.slice(1, MAX_CUSTOM_LEG_ROUTES).map((x) => x.idx);
+  cp.leg1BoardSeq = newBoardSeq;
+  cp.interchange1GroupIdx = newIc1;
+  cp.leg2RouteIdxs = finalL2.slice(0, MAX_CUSTOM_LEG_ROUTES);
+  cp.useLeg3 = is3;
+  cp.interchange2GroupIdx = newIc2;
+  cp.leg3RouteIdxs = finalL3.slice(0, MAX_CUSTOM_LEG_ROUTES);
+  cp.alightGroupIdx = newAlight;
+  cp.result = null;
+  cp.error = "";
+  return true;
+}
 
 function basisTag(basis) {
   return basis === "live" ? "即時班次" : "時間表預估";
@@ -386,7 +563,8 @@ export function renderCustomPlan($app, subModeToggleHtml) {
           </div>
         ` : `<p class="dim small" style="margin:6px 0 0">揀好下面轉車站後，可在此加選其他同往該轉車站嘅第 1 程路線。</p>`}
       ` : `
-        <div class="searchrow" style="margin:8px 0 0">${searchFieldHtml("c-leg1-q", "輸入第 1 程路線（例如 89C、43X）", cp.leg1Query, "搜尋第 1 程路線")}</div>
+        <div class="searchrow" style="margin:8px 0 0">${searchFieldHtml("c-leg1-q", "輸入第 1 程路線（例如 89C、43X）", cp.leg1Query, "搜尋第 1 程路線")}${keypadToggleBtnHtml("c-leg1-kp-btn", cp.keypadField === "leg1", "第 1 程路線鍵盤")}</div>
+        <div id="c-leg1-kp-zone"></div>
         <div id="c-leg1-list" class="picklist">${leg1Hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("")}</div>
       `}
     </div>
@@ -404,7 +582,8 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       <div class="dim small bold">3. 第 2 程候選路線（喺「${esc(ic1Group.nameTc)}」轉車，可多選 ${leg2Routes.length}/${MAX_CUSTOM_LEG_ROUTES}）</div>
       ${leg2Routes.length ? `<div class="route-pills">${leg2Routes.map((r) => `<button type="button" class="route-pill" data-rmleg="2" data-ri="${r.idx}" aria-label="移除 ${esc(r.route)}">${esc(r.route)} <span class="dim small" style="font-weight:400">往${esc(r.destTc)}</span> <span class="x">✕</span></button>`).join("")}</div>` : ""}
       ${leg2Routes.length < MAX_CUSTOM_LEG_ROUTES ? `
-        <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg2-q", "打路線或目的地（如 89D、74X、藍田）", cp.leg2Query, "搜尋第 2 程路線")}</div>
+        <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg2-q", "打路線或目的地（如 89D、74X、藍田）", cp.leg2Query, "搜尋第 2 程路線")}${keypadToggleBtnHtml("c-leg2-kp-btn", cp.keypadField === "leg2", "第 2 程路線鍵盤")}</div>
+        <div id="c-leg2-kp-zone"></div>
         <div id="c-leg2-list">${connectingPickerListHtml(cp.interchange1GroupIdx, cp.leg2RouteIdxs, leg1AllRouteNos, cp.leg2Query, 2)}</div>
       ` : `<p class="dim small" style="margin:6px 0 0">已揀滿 ${MAX_CUSTOM_LEG_ROUTES} 條候選路線；點標籤可移除。</p>`}
     </div>` : ""}
@@ -426,7 +605,8 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       <div class="dim small bold">5. 第 3 程候選路線（喺「${esc(ic2Group.nameTc)}」轉車，可多選 ${leg3Routes.length}/${MAX_CUSTOM_LEG_ROUTES}）</div>
       ${leg3Routes.length ? `<div class="route-pills">${leg3Routes.map((r) => `<button type="button" class="route-pill" data-rmleg="3" data-ri="${r.idx}" aria-label="移除 ${esc(r.route)}">${esc(r.route)} <span class="dim small" style="font-weight:400">往${esc(r.destTc)}</span> <span class="x">✕</span></button>`).join("")}</div>` : ""}
       ${leg3Routes.length < MAX_CUSTOM_LEG_ROUTES ? `
-        <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg3-q", "打第 3 程路線或目的地", cp.leg3Query, "搜尋第 3 程路線")}</div>
+        <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg3-q", "打第 3 程路線或目的地", cp.leg3Query, "搜尋第 3 程路線")}${keypadToggleBtnHtml("c-leg3-kp-btn", cp.keypadField === "leg3", "第 3 程路線鍵盤")}</div>
+        <div id="c-leg3-kp-zone"></div>
         <div id="c-leg3-list">${connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [...leg1AllRouteNos, ...leg2Routes.map((x) => x.route)], cp.leg3Query, 3)}</div>
       ` : `<p class="dim small" style="margin:6px 0 0">已揀滿 ${MAX_CUSTOM_LEG_ROUTES} 條候選路線；點標籤可移除。</p>`}
     </div>` : ""}
@@ -447,12 +627,30 @@ export function renderCustomPlan($app, subModeToggleHtml) {
         `<button data-ctimemode="${m}" class="${cp.mode === m ? "on" : ""}" aria-pressed="${cp.mode === m}">${label}</button>`).join("")}
     </div>
     ${cp.mode !== "now" ? `<input type="datetime-local" id="c-plantime" value="${esc(cp.timeVal)}" aria-label="${cp.mode === "leave" ? "出發時間" : "到達時間"}">` : ""}
-    ${isReady ? `<div style="text-align:right;margin:4px 0 2px"><button type="button" class="btn2 accent" data-togglecollapse="1">▲ 收起設定，集中睇班次</button></div>` : ""}`;
+    ${isReady ? `<div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:6px 0 2px">
+      <button type="button" class="btn2" id="c-save-combo">★ 儲存組合</button>
+      <button type="button" class="btn2" id="c-reverse-combo">⇅ 一撳回程</button>
+      <button type="button" class="btn2 accent" data-togglecollapse="1">▲ 收起設定，集中睇班次</button>
+    </div>` : ""}`;
+
+  const savedCombos = loadSavedCustomCombos();
+  const savedCombosHtml = savedCombos.length
+    ? `<div class="card" id="customsaved" style="padding:10px 12px">
+        <div class="dim small bold" style="margin-bottom:6px">★ 已儲存轉車組合（${savedCombos.length}/${MAX_SAVED_COMBOS} · 一撳載入）</div>
+        <div class="savedcombos">
+          ${savedCombos.map((c, i) => `<div class="savedcombo">
+            <button type="button" class="tapblock small bold" data-loadcombo="${i}" style="flex:1;min-height:32px;text-align:left">${esc(c.label)}</button>
+            <button type="button" class="btn2" data-delcombo="${i}" aria-label="刪除已儲存組合 ${esc(c.label)}" style="min-height:30px;padding:2px 8px;flex:none">✕</button>
+          </div>`).join("")}
+        </div>
+      </div>`
+    : "";
 
   $app.innerHTML = `
     ${peakNowBanner()}
     ${subModeToggleHtml}
     <h2>自訂轉車時間計算</h2>
+    ${savedCombosHtml}
     ${cp.collapsed ? `
       <div class="card" style="border:1px solid var(--accent);padding:12px 14px">
         <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px">
@@ -462,12 +660,17 @@ export function renderCustomPlan($app, subModeToggleHtml) {
           </div>
           <button type="button" class="btn2 accent" data-togglecollapse="1" style="flex:none">✎ 修改設定</button>
         </div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button type="button" class="btn2" id="c-save-combo" style="min-height:34px;padding:4px 10px;font-size:13px">★ 儲存組合</button>
+          <button type="button" class="btn2" id="c-reverse-combo" style="min-height:34px;padding:4px 10px;font-size:13px">⇅ 一撳回程</button>
+        </div>
       </div>
     ` : `
       <p class="dim small">自選第 1／2／3 程候選路線（每程最多揀 ${MAX_CUSTOM_LEG_ROUTES} 條）同轉車站，系統會自動比較所有組合嘅即時班次，話你知搭邊班車、轉車等幾耐。</p>
       ${crumbParts.length ? `<div class="custom-crumb" aria-label="已選轉車步驟"><div style="flex:1;min-width:0">${crumbParts.join(` <span class="dim">→</span> `)}</div>${isReady ? `<button type="button" class="accent bold small" data-togglecollapse="1" style="min-height:32px;padding:0 6px;flex:none">▲ 收起</button>` : ""}</div>` : ""}
       ${setupCardsHtml}
     `}
+    <div id="customcombomsg"></div>
     ${peakHeading ? peakBanner(peakHeading, true) : ""}
 
     <div id="customweather">${customWeatherHtml()}</div>
@@ -491,23 +694,40 @@ export function renderCustomPlan($app, subModeToggleHtml) {
           cp.leg3RouteIdxs = [];
           cp.leg3Query = "";
           cp.alightGroupIdx = null;
+          cp.keypadField = null;
           cp.result = null;
           triggerRender();
         });
       });
     };
-    const inp1 = document.getElementById("c-leg1-q");
-    if (inp1) {
-      bindLiveSearch(inp1, (val) => {
-        cp.leg1Query = val;
-        const zone = document.getElementById("c-leg1-list");
-        if (zone) {
-          const hits = val.trim() ? searchRoutes(val).slice(0, 12) : [];
-          zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
-          bindLeg1Buttons();
-        }
+    const updateLeg1Query = (val) => {
+      cp.leg1Query = val;
+      const zone = document.getElementById("c-leg1-list");
+      if (zone) {
+        const hits = val.trim() ? searchRoutes(val).slice(0, 12) : [];
+        zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
+        bindLeg1Buttons();
+      }
+      renderLeg1Keypad();
+    };
+    const renderLeg1Keypad = () => {
+      renderRouteKeypad(document.getElementById("c-leg1-kp-zone"), {
+        open: cp.keypadField === "leg1",
+        query: cp.leg1Query,
+        inputId: "c-leg1-q",
+        keypadId: "c-leg1-keypad",
+        onChange: updateLeg1Query,
       });
-    }
+    };
+    document.getElementById("c-leg1-kp-btn")?.addEventListener("click", (ev) => {
+      cp.keypadField = cp.keypadField === "leg1" ? null : "leg1";
+      ev.currentTarget.classList.toggle("on", cp.keypadField === "leg1");
+      ev.currentTarget.setAttribute("aria-expanded", String(cp.keypadField === "leg1"));
+      renderLeg1Keypad();
+    });
+    renderLeg1Keypad();
+    const inp1 = document.getElementById("c-leg1-q");
+    if (inp1) bindLiveSearch(inp1, updateLeg1Query);
     bindLeg1Buttons();
   } else {
     document.getElementById("c-leg1-clear")?.addEventListener("click", () => {
@@ -574,6 +794,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
           arr.push(ri);
           if (legNum === 2) cp.leg2Query = "";
           else cp.leg3Query = "";
+          if (cp.keypadField === `leg${legNum}`) cp.keypadField = null;
         }
         triggerRender();
         runCustomPlan(false);
@@ -612,17 +833,37 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   }
   bindAddLegButtons(document.getElementById("c-leg1x-list"), 1);
 
-  const inp2 = document.getElementById("c-leg2-q");
-  if (inp2 && r1) {
-    bindLiveSearch(inp2, (val) => {
-      cp.leg2Query = val;
-      const zone = document.getElementById("c-leg2-list");
-      if (zone) {
-        zone.innerHTML = connectingPickerListHtml(cp.interchange1GroupIdx, cp.leg2RouteIdxs, leg1AllRouteNos, val, 2);
-        bindAddLegButtons(zone, 2);
-      }
+  const leg2RouteNos = cp.interchange1GroupIdx != null
+    ? connectingRoutesAtGroup(cp.interchange1GroupIdx, leg1AllRouteNos).map((x) => x.r.routeUp)
+    : null;
+  const updateLeg2Query = (val) => {
+    cp.leg2Query = val;
+    const zone = document.getElementById("c-leg2-list");
+    if (zone) {
+      zone.innerHTML = connectingPickerListHtml(cp.interchange1GroupIdx, cp.leg2RouteIdxs, leg1AllRouteNos, val, 2);
+      bindAddLegButtons(zone, 2);
+    }
+    renderLeg2Keypad();
+  };
+  const renderLeg2Keypad = () => {
+    renderRouteKeypad(document.getElementById("c-leg2-kp-zone"), {
+      open: cp.keypadField === "leg2",
+      query: cp.leg2Query,
+      inputId: "c-leg2-q",
+      keypadId: "c-leg2-keypad",
+      routeNos: leg2RouteNos,
+      onChange: updateLeg2Query,
     });
-  }
+  };
+  document.getElementById("c-leg2-kp-btn")?.addEventListener("click", (ev) => {
+    cp.keypadField = cp.keypadField === "leg2" ? null : "leg2";
+    ev.currentTarget.classList.toggle("on", cp.keypadField === "leg2");
+    ev.currentTarget.setAttribute("aria-expanded", String(cp.keypadField === "leg2"));
+    renderLeg2Keypad();
+  });
+  renderLeg2Keypad();
+  const inp2 = document.getElementById("c-leg2-q");
+  if (inp2 && r1) bindLiveSearch(inp2, updateLeg2Query);
   bindAddLegButtons(document.getElementById("c-leg2-list"), 2);
 
   // Toggle Leg 3
@@ -649,17 +890,38 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   $app.querySelectorAll("[data-pickic2]").forEach((b) => b.addEventListener("click", () => setIc2(+b.dataset.pickic2)));
   document.getElementById("c-ic2")?.addEventListener("change", (e) => setIc2(e.target.value ? +e.target.value : null));
 
-  const inp3 = document.getElementById("c-leg3-q");
-  if (inp3 && r1) {
-    bindLiveSearch(inp3, (val) => {
-      cp.leg3Query = val;
-      const zone = document.getElementById("c-leg3-list");
-      if (zone) {
-        zone.innerHTML = connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [...leg1AllRouteNos, ...leg2Routes.map((x) => x.route)], val, 3);
-        bindAddLegButtons(zone, 3);
-      }
+  const leg3Excl = [...leg1AllRouteNos, ...leg2Routes.map((x) => x.route)];
+  const leg3RouteNos = cp.useLeg3 && cp.interchange2GroupIdx != null
+    ? connectingRoutesAtGroup(cp.interchange2GroupIdx, leg3Excl).map((x) => x.r.routeUp)
+    : null;
+  const updateLeg3Query = (val) => {
+    cp.leg3Query = val;
+    const zone = document.getElementById("c-leg3-list");
+    if (zone) {
+      zone.innerHTML = connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, leg3Excl, val, 3);
+      bindAddLegButtons(zone, 3);
+    }
+    renderLeg3Keypad();
+  };
+  const renderLeg3Keypad = () => {
+    renderRouteKeypad(document.getElementById("c-leg3-kp-zone"), {
+      open: cp.keypadField === "leg3",
+      query: cp.leg3Query,
+      inputId: "c-leg3-q",
+      keypadId: "c-leg3-keypad",
+      routeNos: leg3RouteNos,
+      onChange: updateLeg3Query,
     });
-  }
+  };
+  document.getElementById("c-leg3-kp-btn")?.addEventListener("click", (ev) => {
+    cp.keypadField = cp.keypadField === "leg3" ? null : "leg3";
+    ev.currentTarget.classList.toggle("on", cp.keypadField === "leg3");
+    ev.currentTarget.setAttribute("aria-expanded", String(cp.keypadField === "leg3"));
+    renderLeg3Keypad();
+  });
+  renderLeg3Keypad();
+  const inp3 = document.getElementById("c-leg3-q");
+  if (inp3 && r1) bindLiveSearch(inp3, updateLeg3Query);
   bindAddLegButtons(document.getElementById("c-leg3-list"), 3);
 
   // Optional final alighting stop (dropdown + quick hub chips)
@@ -694,6 +956,54 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       cp.collapsed = !cp.collapsed;
       triggerRender({ scrollTop: true });
     });
+  });
+
+  // C1: Save / load / delete saved custom transfer combos
+  document.getElementById("c-save-combo")?.addEventListener("click", () => {
+    const item = serializeCustomCombo(cp);
+    const msg = document.getElementById("customcombomsg");
+    if (!item) return;
+    const list = loadSavedCustomCombos().filter((x) => x.id !== item.id);
+    if (list.length >= MAX_SAVED_COMBOS) {
+      if (msg) msg.innerHTML = `<p class="small warn-text" role="status">最多儲存 ${MAX_SAVED_COMBOS} 個轉車組合，請先刪除一個舊組合。</p>`;
+      return;
+    }
+    saveCustomCombos([item, ...list]);
+    triggerRender();
+    const afterMsg = document.getElementById("customcombomsg");
+    if (afterMsg) afterMsg.innerHTML = `<p class="small accent bold" role="status">★ 已儲存組合：${esc(item.label)}</p>`;
+  });
+  $app.querySelectorAll("[data-loadcombo]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const item = loadSavedCustomCombos()[+b.dataset.loadcombo];
+      if (!item) return;
+      if (applySavedCustomCombo(cp, item)) {
+        triggerRender({ scrollTop: true });
+        runCustomPlan(false);
+      }
+    });
+  });
+  $app.querySelectorAll("[data-delcombo]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = +b.dataset.delcombo;
+      const list = loadSavedCustomCombos();
+      list.splice(idx, 1);
+      saveCustomCombos(list);
+      triggerRender();
+    });
+  });
+
+  // C2: 1-tap reverse journey (⇅ 一撳回程)
+  document.getElementById("c-reverse-combo")?.addEventListener("click", () => {
+    const ok = reverseCustomPlanState(cp);
+    if (ok) {
+      triggerRender({ scrollTop: true });
+      runCustomPlan(false);
+    } else {
+      const msg = document.getElementById("customcombomsg");
+      if (msg) msg.innerHTML = `<p class="small warn-text" role="status">呢個組合暫時未能自動配對回程方向（例如單向／循環線），請手動揀選回程路線。</p>`;
+    }
   });
 
   bindFareChips(() => updateCustomResultsZone());

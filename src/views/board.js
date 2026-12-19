@@ -1,4 +1,4 @@
-import { CO_LABEL } from "../constants.js";
+import { APP_VERSION, BOARD_PIN_KEY, CO_LABEL } from "../constants.js";
 import { clearEtaCache, clocksHtml, etaStatusHtml, liveEtasAtStop } from "../eta.js";
 import { bindFareChips, boardingFare, excludedNote, fareChipRowHtml, fareText, fareTypeLabel, getFareType } from "../fares.js";
 import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites.js";
@@ -7,10 +7,38 @@ import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../noti
 import { bindLiveSearch, bindRouteCards, searchFieldHtml } from "../search.js";
 import { lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
 import { goBack, navigate, openBoard, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
+import { lsGet, lsSet } from "../storage.js";
 import { effTotalStops, groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, flat, freshEtas, isArrivingEta, mapLimit, specialLabel } from "../utils.js";
 import { footerHtml } from "./about.js";
-import { runPlan } from "./plan.js";
+
+const MAX_BOARD_PINS = 4;
+
+function boardPinKeyOf(g) {
+  return `${g.nameTc}|${Math.round(g.lat * 1000)}|${Math.round(g.lng * 1000)}`;
+}
+
+function loadBoardPins(g) {
+  try {
+    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}"));
+    const arr = raw?.[boardPinKeyOf(g)];
+    return Array.isArray(arr) ? arr.slice(0, MAX_BOARD_PINS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBoardPins(g, pins) {
+  try {
+    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}")) || {};
+    const k = boardPinKeyOf(g);
+    if (pins.length) raw[k] = pins.slice(0, MAX_BOARD_PINS);
+    else delete raw[k];
+    const keys = Object.keys(raw);
+    if (keys.length > 40) delete raw[keys[0]];
+    lsSet(BOARD_PIN_KEY, JSON.stringify(raw));
+  } catch { /* ignore */ }
+}
 
 function boardRowHtml(row, viaTc, g) {
   const r = row.r, nowMs = Date.now();
@@ -103,7 +131,61 @@ function drawBoard(g, rows) {
     }
     return [...by.values()];
   })();
-  const matched = dedupRows.map((row) => ({ row, m: match(row) })).filter((x) => x.m);
+  const pins = loadBoardPins(g);
+  const pinSet = new Set(pins);
+  const allRouteNos = [...new Set(dedupRows.filter((r) => !r.terminus).map((r) => r.r.routeUp))]
+    .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+
+  // Render #8 multi-route pin filter bar on stops serving >= 4 routes
+  const pinBar = document.getElementById("boardpinbar");
+  if (pinBar) {
+    if (allRouteNos.length >= 4) {
+      const orderedNos = [...pins.filter((p) => allRouteNos.includes(p)), ...allRouteNos.filter((n) => !pinSet.has(n))];
+      const shownNos = state.boardPinExpanded ? orderedNos : orderedNos.slice(0, 10);
+      pinBar.innerHTML = `<div class="pinbar" role="group" aria-label="只睇心水路線（最多 ${MAX_BOARD_PINS} 條）">
+        <span class="dim small bold">📌 只睇心水（${pins.length}/${MAX_BOARD_PINS}）：</span>
+        ${pins.length ? `<button type="button" class="pinchip" id="boardpinclear">全部</button>` : ""}
+        ${shownNos.map((no) => `<button type="button" class="pinchip${pinSet.has(no) ? " on" : ""}" data-pinroute="${esc(no)}" aria-pressed="${pinSet.has(no)}">${esc(no)}</button>`).join("")}
+        ${orderedNos.length > 10 ? `<button type="button" class="pinchip" id="boardpinmore">${state.boardPinExpanded ? "收起 ▴" : `更多（+${orderedNos.length - 10}）▾`}</button>` : ""}
+      </div>`;
+      pinBar.querySelectorAll("[data-pinroute]").forEach((b) => {
+        b.addEventListener("click", () => {
+          const no = b.dataset.pinroute;
+          const cur = loadBoardPins(g);
+          const next = cur.includes(no)
+            ? cur.filter((x) => x !== no)
+            : (cur.length >= MAX_BOARD_PINS ? [...cur.slice(1), no] : [...cur, no]);
+          saveBoardPins(g, next);
+          drawBoard(g, rows);
+        });
+      });
+      pinBar.querySelector("#boardpinclear")?.addEventListener("click", () => {
+        saveBoardPins(g, []);
+        drawBoard(g, rows);
+      });
+      pinBar.querySelector("#boardpinmore")?.addEventListener("click", () => {
+        state.boardPinExpanded = !state.boardPinExpanded;
+        drawBoard(g, rows);
+      });
+    } else {
+      pinBar.innerHTML = "";
+    }
+  }
+
+  // Show weak-network stale banner (#13) if any route is serving stale cached ETAs
+  const staleRows = dedupRows.filter((row) => row.eta?.stale);
+  const staleZone = document.getElementById("boardstale");
+  if (staleZone) {
+    const maxStale = staleRows.reduce((m, r) => Math.max(m, r.eta.staleMin || 1), 0);
+    staleZone.innerHTML = staleRows.length
+      ? `<div class="stalebar" role="status">📡 訊號較弱，部分路線暫用 <strong>${maxStale} 分鐘前</strong> 估算（網絡恢復後自動更新）。</div>`
+      : "";
+  }
+
+  const matched = dedupRows
+    .filter((row) => !pinSet.size || pinSet.has(row.r.routeUp))
+    .map((row) => ({ row, m: match(row) }))
+    .filter((x) => x.m);
   const live = matched
     .filter((x) => !x.row.terminus && x.row.eta.etas.length && !isSuspended(x.row))
     .sort((a, b) => a.row.eta.etas[0].eta.localeCompare(b.row.eta.etas[0].eta));
@@ -116,7 +198,7 @@ function drawBoard(g, rows) {
   const noBus = matched
     .filter((x) => !x.row.terminus && !x.row.eta.pending && !(x.row.eta.etas.length && !isSuspended(x.row)))
     .sort((a, b) => a.row.r.route.localeCompare(b.row.r.route, "en", { numeric: true }));
-  const searching = q.length > 0;
+  const searching = q.length > 0 || pinSet.size > 0;
   list.innerHTML = `
     ${searching
       ? `<p class="dim small">搵到 ${matched.length} 個方向${noBus.length ? `，${noBus.length} 個方向暫無班次／不設服務（已喺下面展開）` : ""}</p>`
@@ -232,6 +314,8 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
     <div id="boardmap"></div>
     ${etaStatusHtml("boardstatus", 30)}
     <div class="searchrow">${searchFieldHtml("bq", "搜尋此站路線：編號或地點，例如 43X、尖沙咀", "", "搜尋此站路線")}</div>
+    <div id="boardpinbar"></div>
+    <div id="boardstale"></div>
     <div id="boardlist"></div>
     ${footerHtml()}`;
 
@@ -251,7 +335,9 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
     state.planError = "";
     if (!(state.planFrom && state.planTo)) state.planResult = null;
     navigate({ name: "home" }, "plan");
-    if (state.planFrom && state.planTo) runPlan();
+    if (state.planFrom && state.planTo) {
+      import(`./plan.js?v=${encodeURIComponent(APP_VERSION)}`).then((m) => m.runPlan());
+    }
   };
   document.getElementById("planfrom")?.addEventListener("click", () => planWith("from"));
   document.getElementById("planto")?.addEventListener("click", () => planWith("to"));

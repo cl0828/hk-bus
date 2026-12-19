@@ -13,9 +13,12 @@ export const state = {
   routeLimit: 30,
   routeStopLimit: 15,
   nearbyOpen: false,
+  keypadOpen: false,
   photoState: { open: false },
   favReorderMode: false,
   favSortByDist: false,
+  favCol: null, // null = auto by time of day | "work" | "home" | "other"
+  favColManual: false,
 
   // Board view state
   boardQuery: "",
@@ -53,6 +56,7 @@ export const state = {
     leg3RouteIdxs: [],
     leg3Query: "",
     alightGroupIdx: null,
+    keypadField: null, // null | "leg1" | "leg2" | "leg3"
     collapsed: false,
     mode: "now",
     timeVal: "",
@@ -68,6 +72,7 @@ export const state = {
   alightTracking: false,
   alightProgressSeq: null,
   alightQuery: "",
+  alightKeypadOpen: false,
   alightJustSet: false,
 };
 

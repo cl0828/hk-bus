@@ -11,20 +11,108 @@ import {
   fareTypeLabel,
   frontFare,
   getFareType,
+  legFare,
   sectionalSummary,
 } from "../fares.js";
 import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites.js";
 import { addLocListener, drawMap, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { roadGeometry } from "../routing.js";
+import { bindRouteCards } from "../search.js";
 import { isStopServiceEnded, lastEtaHtml, serviceHoursSummary, serviceLabel } from "../services.js";
 import { goBack, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
-import { displayStopIdxs, findNearestRouteStop, findReverseRoute, store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, freshEtas, isArrivingEta, specialLabel } from "../utils.js";
+import { displayStopIdxs, findNearestRouteStop, findReverseRoute, getRouteCumDist, store } from "../store.js";
+import { clockOf, coChips, countdownText, esc, freshEtas, haversineM, isArrivingEta, specialLabel } from "../utils.js";
 import { fetchTrafficNews, trafficForStops, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 const LAST_BUS_PASSED_RE = /最後班次已過|尾班車已過|服務時間已過|已過尾班車|不設服務/;
+
+// #9: Find nearby overnight (N / NA) replacement routes along the same corridor when a daytime route has ended service.
+export function findOvernightAlternatives(r, limit = 4) {
+  if (!r || /^N[A-Z]?\d/.test(r.routeUp) || r.stopIdxs.length < 2) return [];
+  const originStop = store.STOPS[r.stopIdxs[0]];
+  const midStop = store.STOPS[r.stopIdxs[Math.floor(r.stopIdxs.length / 2)]];
+  const destStop = store.STOPS[r.stopIdxs[r.stopIdxs.length - 1]];
+  if (!originStop || !destStop) return [];
+  const hits = [];
+  const seen = new Set();
+  for (const cand of store.ROUTES) {
+    if (cand.idx === r.idx || !/^N[A-Z]?\d/.test(cand.routeUp) || cand.stopIdxs.length < 2) continue;
+    let bestBoard = null;
+    let bestAlight = null;
+    for (let i = 0; i < cand.stopIdxs.length; i++) {
+      const st = store.STOPS[cand.stopIdxs[i]];
+      if (!st?.lat || !st?.lng) continue;
+      const dOrig = haversineM(originStop.lat, originStop.lng, st.lat, st.lng);
+      const dMid = midStop ? haversineM(midStop.lat, midStop.lng, st.lat, st.lng) : Infinity;
+      const dBoard = Math.min(dOrig, dMid);
+      if (dBoard <= 500 && (!bestBoard || dBoard < bestBoard.dist)) {
+        bestBoard = { seq: i + 1, dist: dBoard, nameTc: st.nameTc };
+      }
+      const dDest = haversineM(destStop.lat, destStop.lng, st.lat, st.lng);
+      if (dDest <= 650 && (!bestAlight || dDest < bestAlight.dist)) {
+        bestAlight = { seq: i + 1, dist: dDest, nameTc: st.nameTc };
+      }
+    }
+    if (!bestBoard || !bestAlight || bestBoard.seq >= bestAlight.seq) continue;
+    const dedupKey = `${cand.co}|${cand.route}|${cand.destFlatTc}`;
+    if (seen.has(dedupKey)) continue;
+    seen.add(dedupKey);
+    hits.push({
+      r: cand,
+      boardSeq: bestBoard.seq,
+      boardNameTc: bestBoard.nameTc,
+      alightNameTc: bestAlight.nameTc,
+      score: bestBoard.dist + bestAlight.dist,
+    });
+  }
+  return hits.sort((a, b) => a.score - b.score).slice(0, limit);
+}
+
+// D: Build live 🚌 map markers (real GPS for MTR Bus; ETA-inferred computeBusMarks for KMB/CTB/NLB)
+export function buildRouteBusMarkers(r, etaResult, nowMs = Date.now()) {
+  if (!r || !etaResult || etaResult.state !== "ok") return [];
+  if (Array.isArray(etaResult.liveGpsBuses) && etaResult.liveGpsBuses.length) {
+    return etaResult.liveGpsBuses.map((b) => {
+      const stIdx = r.stopIdxs.find((si) => store.STOPS[si]?.stopId === b.stopId);
+      const stName = stIdx != null ? store.STOPS[stIdx].nameTc : "";
+      return {
+        lat: b.lat,
+        lng: b.lng,
+        gps: true,
+        title: `🚌 ${r.route} 實時 GPS 位置${stName ? ` · 正前往「${stName}」` : ""}${b.eta ? `（預計 ${clockOf(b.eta)} 到站）` : ""}`,
+      };
+    });
+  }
+  const marks = computeBusMarks(etaResult.bySeq, r.stopIdxs.length, nowMs);
+  const out = [];
+  for (const [seq, mark] of marks.entries()) {
+    const st = store.STOPS[r.stopIdxs[seq - 1]];
+    if (!st?.lat || !st?.lng) continue;
+    out.push({
+      lat: st.lat,
+      lng: st.lng,
+      gps: false,
+      title: `🚌 巴士${mark.arriving ? "即將抵達" : "正前往"}第 ${seq} 站「${st.nameTc}」· 預計 ${clockOf(mark.eta)} 到站`,
+    });
+  }
+  return out;
+}
+
+// D2: Estimate stop-to-stop ride minutes on a single route using cumulative stop distances
+export function estimateRouteRideMin(r, onSeq, offSeq) {
+  if (!r || offSeq <= onSeq) return null;
+  const totalStops = Math.max(1, r.stopIdxs.length - 1);
+  const cum = getRouteCumDist(r.idx);
+  const totalDist = cum[cum.length - 1] || 0;
+  const segDist = Math.max(0, (cum[offSeq - 1] || 0) - (cum[onSeq - 1] || 0));
+  const frac = totalDist > 100 ? segDist / totalDist : (offSeq - onSeq) / totalStops;
+  if (r.journeyMin != null && r.journeyMin > 0) {
+    return Math.max(1, Math.round(r.journeyMin * frac));
+  }
+  return Math.max(1, Math.round((segDist / 340) + (offSeq - onSeq) * 0.6));
+}
 
 function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq) {
   const seq = r.stopIdxs.indexOf(si, di) + 1;
@@ -144,9 +232,13 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
       ${reverse ? `<button class="btn2" id="rev">⇅ 往 ${esc(reverse.destTc)}</button>` : ""}
       <button class="btn2" id="mapbtn" aria-expanded="false">在地圖查看路線</button>
       <button class="btn2" id="neareststopbtn" aria-label="跳去最近我嘅車站">📍 最近車站</button>
+      ${r.stopIdxs.length >= 2 ? `<button type="button" class="btn2" id="ridepreviewbtn" aria-expanded="false">📏 車程／車費預覽</button>` : ""}
     </div>
     <div id="neareststopmsg"></div>
+    <div id="ridepreviewzone"></div>
     <div id="routemap"></div>
+    <div id="routestale"></div>
+    <div id="routenight"></div>
     ${etaStatusHtml("etastatus")}
     <ol id="stoplist" style="list-style:none;margin:8px 0;padding:0"></ol>
     <p class="dim small">即時班次每 45 秒自動更新。🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。</p>
@@ -239,24 +331,119 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     });
   });
 
+  let mapShown = false, mapHandle = null;
+  const syncMapBuses = () => {
+    if (mapShown && mapHandle && lastEtaResult?.state === "ok") {
+      mapHandle.setBusMarkers(buildRouteBusMarkers(r, lastEtaResult, Date.now()));
+    }
+  };
+
+  // D2: Stop-to-stop ride preview (sectional fare + ride duration + estimated arrival clock)
+  let previewOpen = false;
+  let previewOnSeq = Math.min(Math.max(1, activeHighlightSeq || 1), Math.max(1, r.stopIdxs.length - 1));
+  let previewOffSeq = r.stopIdxs.length;
+  const renderRidePreview = () => {
+    const zone = document.getElementById("ridepreviewzone");
+    if (!zone) return;
+    if (!previewOpen || r.stopIdxs.length < 2) { zone.innerHTML = ""; return; }
+    if (previewOffSeq <= previewOnSeq) previewOffSeq = Math.min(r.stopIdxs.length, previewOnSeq + 1);
+    const rideMin = estimateRouteRideMin(r, previewOnSeq, previewOffSeq);
+    const fareObj = legFare(r, previewOnSeq, previewOffSeq);
+    const fareStr = fareObj?.fare != null ? fareText(fareObj.fare, r.route, r.co) : "車費不詳";
+    const stopsDiff = previewOffSeq - previewOnSeq;
+    const nextBoardEta = freshEtas(lastEtaResult?.bySeq?.get(previewOnSeq)?.etas || [], Date.now())[0];
+    const baseMs = nextBoardEta ? Date.parse(nextBoardEta.eta) : Date.now();
+    const arrClock = rideMin != null ? clockOf(new Date(baseMs + rideMin * 60000)) : "";
+    zone.innerHTML = `<div class="ridepreview" id="ridepreview">
+      <div class="bold small accent" style="margin-bottom:6px">📏 站對站車程及車費預覽</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label class="dim small">上車站<select id="pv-on" class="fullselect" style="margin-top:4px">${r.stopIdxs.slice(0, -1).map((si, i) => `<option value="${i + 1}" ${previewOnSeq === i + 1 ? "selected" : ""}>${i + 1}. ${esc(store.STOPS[si].nameTc)}</option>`).join("")}</select></label>
+        <label class="dim small">落車站<select id="pv-off" class="fullselect" style="margin-top:4px">${r.stopIdxs.map((si, i) => i + 1 > previewOnSeq ? `<option value="${i + 1}" ${previewOffSeq === i + 1 ? "selected" : ""}>${i + 1}. ${esc(store.STOPS[si].nameTc)}</option>` : "").join("")}</select></label>
+      </div>
+      <p class="bold" style="margin:8px 0 2px">${esc(fareStr)}（${fareTypeLabel()}）· 約 ${rideMin ?? "—"} 分鐘（${stopsDiff} 站）${arrClock ? ` · 預計 ${arrClock} 到站` : ""}</p>
+      <p class="dim small" style="margin:0">${nextBoardEta ? `按上車站下一班車（${clockOf(nextBoardEta.eta)}）推算。` : "按現時起計車程估算。"}</p>
+    </div>`;
+    document.getElementById("pv-on")?.addEventListener("change", (ev) => {
+      previewOnSeq = +ev.target.value;
+      renderRidePreview();
+    });
+    document.getElementById("pv-off")?.addEventListener("change", (ev) => {
+      previewOffSeq = +ev.target.value;
+      renderRidePreview();
+    });
+  };
+  document.getElementById("ridepreviewbtn")?.addEventListener("click", (ev) => {
+    previewOpen = !previewOpen;
+    ev.currentTarget.classList.toggle("on", previewOpen);
+    ev.currentTarget.setAttribute("aria-expanded", String(previewOpen));
+    renderRidePreview();
+  });
+
+  // #9: Render overnight (N / NA) alternatives when a daytime route has ended service
+  const renderNightSuggestions = (etaRes) => {
+    const zone = document.getElementById("routenight");
+    if (!zone) return;
+    const nowMs = Date.now();
+    const anyLive = etaRes?.state === "ok" && [...etaRes.bySeq.values()].some((v) => freshEtas(v?.etas || [], nowMs).length > 0);
+    const stop1Passed = LAST_BUS_PASSED_RE.test(etaRes?.bySeq?.get(1)?.remark || "");
+    const ended = !anyLive && (stop1Passed || isStopServiceEnded(r, 1));
+    if (!ended) { zone.innerHTML = ""; return; }
+    const alts = findOvernightAlternatives(r, 4);
+    if (!alts.length) { zone.innerHTML = ""; return; }
+    zone.innerHTML = `<div class="nightbox" id="nightalts">
+      <div class="bold small" style="color:#a5b4fc;margin-bottom:6px">🌙 尾班車已過 · 同走廊通宵路線建議</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        ${alts.map((a) => `<button type="button" class="tapblock" data-route="${a.r.idx}" data-seq="${a.boardSeq}" style="padding:6px 0;border-top:1px solid var(--border)"><span class="routeno" style="font-size:16px">${esc(a.r.route)}</span>${coChips(a.r.cos)} <span class="bold small">往${esc(a.r.destTc)}</span><span class="dim small" style="display:block">可於「${esc(a.boardNameTc)}」上車 →「${esc(a.alightNameTc)}」附近落車</span></button>`).join("")}
+      </div>
+    </div>`;
+    bindRouteCards(zone, "返回路線");
+  };
+
   const loadRouteEtas = async (silent) => {
     const status = document.getElementById("etastatus");
     if (status && !silent) status.textContent = "載入即時班次中…";
+    const loc = getUserLoc();
+    const nearBest = !activeHighlightSeq && loc && getLocStatus() === "ok" ? findNearestRouteStop(r, loc.lat, loc.lng) : null;
+    const prioritySeq = activeHighlightSeq || nearBest?.seq || 1;
     let res;
-    try { res = await liveRouteEtas(r); }
-    catch { res = { state: "unavailable", bySeq: new Map() }; }
+    try {
+      res = await liveRouteEtas(r, {
+        prioritySeq,
+        onProgress: (prog) => {
+          if (state.view.name !== "route" || state.view.routeIdx !== r.idx) return;
+          lastEtaResult = prog;
+          drawStopList(r, prog, activeHighlightSeq, noticesForRoute(r));
+          syncMapBuses();
+          if (status && !silent) status.textContent = "已優先載入附近車站班次，其餘車站載入中…";
+        },
+      });
+    } catch {
+      res = { state: "unavailable", bySeq: new Map() };
+    }
     if (state.view.name !== "route" || state.view.routeIdx !== r.idx) return;
     lastEtaResult = res;
     drawStopList(r, res, activeHighlightSeq, noticesForRoute(r));
+    syncMapBuses();
+    if (previewOpen) renderRidePreview();
+    renderNightSuggestions(res);
+
+    const staleZone = document.getElementById("routestale");
+    if (staleZone) {
+      staleZone.innerHTML = res.stale
+        ? `<div class="stalebar" role="status">📡 訊號較弱，暫時未能連接營辦商 · 暫用 <strong>${res.staleMin} 分鐘前</strong> 估算（恢復網絡後將自動更新）。</div>`
+        : "";
+    }
     if (status) {
       status.textContent =
         res.state === "none"
-          ? "嶼巴冇即時班次資料，請按上方服務時間（時間表）預早到站。"
+          ? "未有即時班次資料，請按上方服務時間（時間表）預早到站。"
           : res.state === "unavailable"
             ? "未能載入即時班次（網絡或營辦商數據暫時未能連接），唔代表冇車。"
-            : res.partial
-              ? `部分車站班次載入較慢，暫時未顯示（${clockOf(new Date())}）；10 秒後自動更新，唔代表冇車。`
-              : `即時班次已更新（${clockOf(new Date())}）`;
+            : res.stale
+              ? `暫用 ${res.staleMin} 分鐘前估算（訊號較弱）`
+              : res.partial
+                ? `部分車站班次載入較慢，暫時未顯示（${clockOf(new Date())}）；10 秒後自動更新，唔代表冇車。`
+                : `即時班次已更新（${clockOf(new Date())}）`;
     }
     if (res.partial) {
       clearTimeout(partialRetryTimer);
@@ -268,7 +455,6 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
 
   document.getElementById("refreshbtn").addEventListener("click", () => { clearEtaCache(); loadRouteEtas(false); });
 
-  let mapShown = false, mapHandle = null;
   document.getElementById("mapbtn").addEventListener("click", async (e) => {
     mapShown = !mapShown;
     e.target.textContent = mapShown ? "收起地圖" : "在地圖查看路線";
@@ -279,7 +465,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
       zone.innerHTML = "";
       return;
     }
-    zone.innerHTML = `<div class="map" id="mapdiv"></div><p class="dim small">載入道路路線中…</p><div class="chips"><button class="btn2" id="resetmap">重設地圖</button></div><p class="dim small">編號圖釘係沿途車站（點圖釘睇站名，再點站名去嗰站班次表）；線沿道路行，攞唔到道路嘅路段用虛線直線。紅色圖釘＝暫停使用，虛線圖釘＝已遷移。</p>`;
+    zone.innerHTML = `<div class="map" id="mapdiv"></div><p class="dim small">載入道路路線中…</p><div class="chips"><button class="btn2" id="resetmap">重設地圖</button></div><p class="dim small">編號圖釘係沿途車站；🚌 圖釘係實時巴士位置（${r.src === "mtrb" ? "港鐵巴士實時 GPS" : "按即時到站時間推算，每 45 秒更新"}）。紅色圖釘＝暫停使用，虛線圖釘＝已遷移。</p>`;
     const notices = noticesForRoute(r);
     const susp = suspendedSeqs(notices);
     const reloc = new Set(notices.filter((n) => n.kind === "relocated" && n.status === "active").flatMap((n) => n.stopSeqs));
@@ -296,6 +482,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     const lines = segments.map((s) => ({ path: s.path, color: "#ffb000", dashed: s.basis === "straight" }));
     if (mapHandle) mapHandle.dispose();
     mapHandle = drawMap("mapdiv", points, lines);
+    syncMapBuses();
     zone.querySelector("p.dim")?.remove();
     document.getElementById("resetmap")?.addEventListener("click", () => mapHandle?.refit());
     const mapEl = document.getElementById("mapdiv");

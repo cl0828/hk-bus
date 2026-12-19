@@ -235,6 +235,7 @@ h2 { font-size: 19px; margin: 24px 0 12px; }
 .co-LWB { background: #f5821f; }
 .co-CTB { background: #ffd200; }
 .co-NLB { background: #3aa655; color: #fff; }
+.co-MTRB { background: #a81c31; color: #fff; }
 
 .special {
   display: inline-flex;
@@ -723,5 +724,38 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
 .favreorder button { min-height: 32px; min-width: 34px; padding: 2px 6px; font-size: 14px; font-weight: 800; line-height: 1; }
 .favreorder button:disabled { opacity: .3; }
 .alight-mini { min-height: 28px; padding: 3px 9px; font-size: 12px; margin-left: 6px; vertical-align: middle; }
+
+/* v5.0: Time-scheduled favourites collections & proactive traffic alert */
+.favcols { display: flex; gap: 6px; margin: 6px 0 8px; }
+.favcolbtn { flex: 1; min-height: 36px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--dim); font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; }
+.favcolbtn.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.favmovecol { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.favmovecol button { min-height: 26px; padding: 2px 8px; font-size: 11px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); color: var(--dim); }
+.favmovecol button.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+.favalert { border: 1px solid var(--amber-border, #f59e0b); background: var(--amber-bg, rgba(245, 158, 11, .12)); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.favalert summary { cursor: pointer; font-weight: 800; font-size: 14px; color: var(--accent); list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.favalert summary::-webkit-details-marker { display: none; }
+
+/* v5.0: Smart HK Bus Route Keypad */
+.keypad { display: grid; grid-template-columns: 3fr 2fr; gap: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 10px; margin: 8px 0 10px; }
+.keypad-nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.keypad-letters { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; align-content: start; max-height: 204px; overflow-y: auto; }
+.kp-btn { min-height: 44px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: 18px; font-weight: 800; display: flex; align-items: center; justify-content: center; padding: 0; }
+.kp-btn:active:not(:disabled) { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.kp-btn.letter { min-height: 36px; font-size: 14px; color: var(--accent); border-color: rgba(255, 176, 0, .4); }
+.kp-btn.fn { font-size: 13px; font-weight: 700; color: var(--dim); }
+.kp-btn:disabled { opacity: .24; cursor: default; }
+
+/* v5.0: Stop Board pinned route filter & Route Detail ride preview / night routes */
+.pinbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.pinchip { min-height: 32px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); font-size: 13px; font-weight: 700; }
+.pinchip.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.ridepreview { border: 1px solid var(--accent); background: var(--surface); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+.nightbox { border: 1px solid #6366f1; background: rgba(99, 102, 241, .12); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.buspin { width: 28px; height: 28px; border-radius: 50%; background: #ffb000; color: #111; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .45); display: flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; }
+.buspin.gps { background: #10b981; color: #fff; }
+.stalebar { border: 1px solid var(--amber-border, #f59e0b); background: var(--amber-bg, rgba(245, 158, 11, .12)); border-radius: 10px; padding: 8px 10px; margin: 6px 0; font-size: 13px; }
+.savedcombos { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.savedcombo { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); }
 
 

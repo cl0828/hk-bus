@@ -8,7 +8,7 @@ import {
 } from "../alight.js";
 import { addLocListener, getLocStatus, getUserLoc, startLocWatch } from "../map.js";
 import { legRideMin } from "../planner.js";
-import { bindLiveSearch, searchFieldHtml, searchRoutes } from "../search.js";
+import { bindLiveSearch, keypadToggleBtnHtml, renderRouteKeypad, searchFieldHtml, searchRoutes } from "../search.js";
 import { isStopServiceEnded, routeAlightStatus, serviceHoursSummary, stopServiceStatus } from "../services.js";
 import { registerCleanup, state, triggerRender } from "../state.js";
 import { store } from "../store.js";
@@ -246,7 +246,8 @@ export function renderAlight($app) {
         <button class="btn2" id="alightclear" aria-label="停止落車提醒">⏹ 停止提醒</button>
       </div></div>` : ""}
     <div style="margin:14px 0"><label class="dim small bold" for="alight-q">1. 揀路線（打路線編號）</label>
-      <div class="searchrow">${searchFieldHtml("alight-q", "例如 43X、85K、720", state.alightQuery, "搜尋落車提醒路線")}</div>
+      <div class="searchrow">${searchFieldHtml("alight-q", "例如 43X、85K、K51", state.alightQuery, "搜尋落車提醒路線")}${keypadToggleBtnHtml("alight-kp-btn", state.alightKeypadOpen, "落車提醒路線鍵盤")}</div>
+      <div id="alight-kp-zone"></div>
       <div id="alightroutes">${hits.map(alightRouteCardHtml).join("")}</div>
     </div>
     ${r ? (() => {
@@ -285,29 +286,48 @@ export function renderAlight($app) {
       b.addEventListener("click", () => {
         state.alightRouteIdx = +b.dataset.alightroute;
         state.alightSeqSel = null;
+        state.alightKeypadOpen = false;
         triggerRender();
       });
     });
   };
+  const applyAlightQuery = (v, fromKeypad = false) => {
+    state.alightQuery = v;
+    if (!v.trim() && (state.alightRouteIdx != null || state.alightSeqSel != null)) {
+      state.alightRouteIdx = null;
+      state.alightSeqSel = null;
+      triggerRender();
+      if (!fromKeypad) document.getElementById("alight-q")?.focus();
+      return;
+    }
+    const zone = document.getElementById("alightroutes");
+    if (zone) {
+      zone.innerHTML = (v.trim() ? searchRoutes(v).slice(0, 20) : [])
+        .map(alightRouteCardHtml)
+        .join("");
+      bindAlightRouteButtons();
+    }
+    renderAlightKeypad();
+  };
+  const renderAlightKeypad = () => {
+    renderRouteKeypad(document.getElementById("alight-kp-zone"), {
+      open: state.alightKeypadOpen,
+      query: state.alightQuery,
+      inputId: "alight-q",
+      keypadId: "alightkeypad",
+      onChange: (next) => applyAlightQuery(next, true),
+    });
+  };
+  document.getElementById("alight-kp-btn")?.addEventListener("click", (ev) => {
+    state.alightKeypadOpen = !state.alightKeypadOpen;
+    ev.currentTarget.classList.toggle("on", state.alightKeypadOpen);
+    ev.currentTarget.setAttribute("aria-expanded", String(state.alightKeypadOpen));
+    renderAlightKeypad();
+  });
+  renderAlightKeypad();
   const input = document.getElementById("alight-q");
   if (input) {
-    bindLiveSearch(input, (v) => {
-      state.alightQuery = v;
-      if (!v.trim() && (state.alightRouteIdx != null || state.alightSeqSel != null)) {
-        state.alightRouteIdx = null;
-        state.alightSeqSel = null;
-        triggerRender();
-        document.getElementById("alight-q")?.focus();
-        return;
-      }
-      const zone = document.getElementById("alightroutes");
-      if (zone) {
-        zone.innerHTML = (v.trim() ? searchRoutes(v).slice(0, 20) : [])
-          .map(alightRouteCardHtml)
-          .join("");
-        bindAlightRouteButtons();
-      }
-    });
+    bindLiveSearch(input, (v) => applyAlightQuery(v, false));
   }
   bindAlightRouteButtons();
   $app.querySelectorAll("[data-alightstop]").forEach((b) => {

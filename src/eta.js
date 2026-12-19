@@ -1,4 +1,6 @@
+import { STALE_ETA_KEY } from "./constants.js";
 import { annotateFirstLast, firstLastBadges } from "./services.js";
+import { lsGet, lsSet } from "./storage.js";
 import { store } from "./store.js";
 import { clockOf, createLruMap, esc, fetchJson, flat, freshEtas, isArrivingEta, mapLimit } from "./utils.js";
 
@@ -12,11 +14,73 @@ const etaFresh = (iso) => {
 const kmbStopEtaCache = createLruMap(250);
 const ctbStopEtaCache = createLruMap(200);
 const nlbStopEtaCache = createLruMap(150);
+const mtrbScheduleCache = createLruMap(80);
+
+// Weak-network stale-while-revalidate ETA fallback (#13):
+// Stores last-known valid ETAs (absolute ISO timestamps) up to 20 min so tunnels / MTR exits
+// show elapsed-time-adjusted estimates instead of blank screens while silently re-fetching.
+const STALE_TTL_MS = 20 * 60000;
+const STALE_MAX_ENTRIES = 60;
+let staleStore = null;
+let stalePersistTimer = null;
+
+function getStaleStore() {
+  if (staleStore) return staleStore;
+  staleStore = new Map();
+  try {
+    const raw = lsGet(STALE_ETA_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const now = Date.now();
+      for (const [k, v] of Object.entries(parsed || {})) {
+        if (v && Number.isFinite(v.at) && now - v.at <= STALE_TTL_MS) staleStore.set(k, v);
+      }
+    }
+  } catch { /* ignore storage errors */ }
+  return staleStore;
+}
+
+function scheduleStalePersist() {
+  if (stalePersistTimer || typeof setTimeout === "undefined") return;
+  stalePersistTimer = setTimeout(() => {
+    stalePersistTimer = null;
+    try {
+      const m = getStaleStore();
+      const now = Date.now();
+      const obj = {};
+      for (const [k, v] of m.entries()) {
+        if (now - v.at <= STALE_TTL_MS) obj[k] = v;
+      }
+      lsSet(STALE_ETA_KEY, JSON.stringify(obj));
+    } catch { /* ignore quota errors */ }
+  }, 800);
+}
+
+function writeStale(key, payload) {
+  const m = getStaleStore();
+  if (m.has(key)) m.delete(key);
+  m.set(key, { at: Date.now(), payload });
+  while (m.size > STALE_MAX_ENTRIES) m.delete(m.keys().next().value);
+  scheduleStalePersist();
+}
+
+function readStale(key, nowMs = Date.now()) {
+  const m = getStaleStore();
+  const hit = m.get(key);
+  if (!hit) return null;
+  const ageMs = nowMs - hit.at;
+  if (ageMs < 0 || ageMs > STALE_TTL_MS) {
+    m.delete(key);
+    return null;
+  }
+  return { payload: hit.payload, staleMin: Math.max(1, Math.round(ageMs / 60000)), at: hit.at };
+}
 
 export function clearEtaCache() {
   kmbStopEtaCache.clear();
   ctbStopEtaCache.clear();
   nlbStopEtaCache.clear();
+  mtrbScheduleCache.clear();
 }
 
 export function kmbStopEta(stopId) {
@@ -57,17 +121,100 @@ function nlbStopEta(nlbRouteId, stopId) {
   return promise;
 }
 
+export function parseMtrBusSchedule(raw, nowMs = Date.now()) {
+  const byStopId = new Map();
+  const busById = new Map();
+  if (!raw || !Array.isArray(raw.busStop)) return { byStopId, buses: [], routeStatus: "" };
+  for (const st of raw.busStop) {
+    const stopId = String(st?.busStopId || "").trim();
+    if (!stopId) continue;
+    const etas = [];
+    const remarks = [];
+    if (st.busStopRemark) remarks.push(String(st.busStopRemark).trim());
+    for (const b of st.bus || []) {
+      const depSec = parseInt(b?.departureTimeInSecond, 10);
+      const arrSec = parseInt(b?.arrivalTimeInSecond, 10);
+      const sec = Number.isFinite(depSec) && depSec >= 0 ? depSec : (Number.isFinite(arrSec) && arrSec >= 0 ? arrSec : null);
+      if (sec == null) continue;
+      const iso = new Date(nowMs + sec * 1000).toISOString();
+      if (!etaFresh(iso)) continue;
+      const rmkParts = [];
+      if (b.isScheduled === "1") rmkParts.push("預定班次");
+      if (b.isDelayed === "1") rmkParts.push("班次延誤");
+      if (b.busRemark) rmkParts.push(String(b.busRemark).trim());
+      etas.push({ eta: iso, rmk: rmkParts.join(" · ") });
+
+      const lat = Number(b?.busLocation?.latitude);
+      const lng = Number(b?.busLocation?.longitude);
+      const busId = String(b?.busId || "");
+      if (busId && Number.isFinite(lat) && Number.isFinite(lng) && lat > 22 && lat < 23 && lng > 113 && lng < 115) {
+        const prev = busById.get(busId);
+        if (!prev || sec < prev.sec) {
+          busById.set(busId, { busId, lat, lng, stopId, eta: iso, sec, lineRef: String(b.lineRef || "") });
+        }
+      }
+    }
+    etas.sort((a, b) => a.eta.localeCompare(b.eta));
+    byStopId.set(stopId, { etas: freshEtas(etas, nowMs), remarks: [...new Set(remarks)] });
+  }
+  return {
+    byStopId,
+    buses: [...busById.values()],
+    routeStatus: String(raw.routeStatusRemarkTitle || raw.footerRemarks || "").trim(),
+  };
+}
+
+export function mtrBusSchedule(routeNo) {
+  const key = String(routeNo || "").toUpperCase();
+  const hit = mtrbScheduleCache.get(key);
+  if (hit && Date.now() - hit.at < 10000) return hit.promise;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 9000) : null;
+  const promise = fetch("https://rt.data.gov.hk/v1/transport/mtr/bus/getSchedule", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ language: "zh", routeName: key }),
+    signal: ctrl?.signal,
+  })
+    .then((res) => (res.ok ? res.json() : null))
+    .then((raw) => (raw && Array.isArray(raw.busStop) ? parseMtrBusSchedule(raw, Date.now()) : null))
+    .catch(() => { mtrbScheduleCache.delete(key); return null; })
+    .finally(() => { if (timer) clearTimeout(timer); });
+  mtrbScheduleCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
 export function parseNlbEtaTime(s) {
   const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/.exec(String(s || "").trim());
   return m ? `${m[1]}T${m[2]}+08:00` : null;
 }
 
 export async function liveEtasAtStop(r, stop) {
+  const staleKey = `s|${r.key}|${stop.stopId}`;
+  const finishOk = (etas, remarks = []) => {
+    if (etas.length) writeStale(staleKey, etas.slice(0, 3));
+    return { etas, remarks, ok: true };
+  };
+  const fallbackStale = () => {
+    const hit = readStale(staleKey, Date.now());
+    if (hit) {
+      const etas = freshEtas(hit.payload || [], Date.now());
+      if (etas.length) return { etas, remarks: [], ok: true, stale: true, staleMin: hit.staleMin };
+    }
+    return { etas: [], remarks: [], ok: false };
+  };
+
   try {
+    if (r.src === "mtrb") {
+      const sched = await mtrBusSchedule(r.route);
+      if (!sched) return fallbackStale();
+      const entry = sched.byStopId.get(stop.stopId);
+      return finishOk(entry?.etas || [], entry?.remarks || []);
+    }
     if (r.src === "nlb") {
       if (!r.nlbRouteId) return { etas: [], remarks: [], ok: true, none: true };
       const arrivals = await nlbStopEta(r.nlbRouteId, stop.stopId);
-      if (!arrivals) return { etas: [], remarks: [], ok: false };
+      if (!arrivals) return fallbackStale();
       const rows = [];
       for (const d of arrivals) {
         const iso = parseNlbEtaTime(d.estimatedArrivalTime);
@@ -77,11 +224,11 @@ export async function liveEtasAtStop(r, stop) {
         if (d.noGPS === 1) rmkParts.push("預定班次");
         rows.push({ eta: iso, rmk: rmkParts.join(" · ") });
       }
-      return { etas: freshEtas(rows, Date.now()), remarks: [], ok: true };
+      return finishOk(freshEtas(rows, Date.now()), []);
     }
     if (r.src === "ctb") {
       const data = await ctbStopEta(stop.stopId, r.route);
-      if (!data) return { etas: [], remarks: [], ok: false };
+      if (!data) return fallbackStale();
       let rows = data.filter((d) => d.dir === r.bound);
       if (!rows.some((d) => d.eta && etaFresh(d.eta))) {
         const destRows = data.filter(
@@ -89,41 +236,82 @@ export async function liveEtasAtStop(r, stop) {
         );
         if (destRows.length) rows = destRows;
       }
-      return {
-        etas: freshEtas(
+      return finishOk(
+        freshEtas(
           rows.filter((d) => d.eta && etaFresh(d.eta)).map((d) => ({ eta: d.eta, rmk: d.rmk_tc || "" })),
           Date.now(),
         ),
-        remarks: [...new Set(rows.filter((d) => !d.eta && d.rmk_tc).map((d) => d.rmk_tc))],
-        ok: true,
-      };
+        [...new Set(rows.filter((d) => !d.eta && d.rmk_tc).map((d) => d.rmk_tc))],
+      );
     }
     const data = await kmbStopEta(stop.stopId);
-    if (!data) return { etas: [], remarks: [], ok: false };
+    if (!data) return fallbackStale();
     const rows = data.filter((d) => d.route === r.route && d.dir === r.bound && (d.service_type ?? 1) === r.serviceType);
-    return {
-      etas: freshEtas(
+    return finishOk(
+      freshEtas(
         rows.filter((d) => d.eta && etaFresh(d.eta)).map((d) => ({ eta: d.eta, rmk: d.rmk_tc || "" })),
         Date.now(),
       ),
-      remarks: [...new Set(rows.filter((d) => !d.eta && d.rmk_tc).map((d) => d.rmk_tc))],
-      ok: true,
-    };
+      [...new Set(rows.filter((d) => !d.eta && d.rmk_tc).map((d) => d.rmk_tc))],
+    );
   } catch {
-    return { etas: [], remarks: [], ok: false };
+    return fallbackStale();
   }
 }
 
-export async function liveRouteEtas(r) {
+function saveStaleRoute(r, bySeq) {
+  const entries = [];
+  for (const [seq, v] of bySeq.entries()) {
+    if (v?.etas?.length) entries.push([seq, v.etas.slice(0, 3)]);
+  }
+  if (entries.length) writeStale(`r|${r.key}`, entries);
+}
+
+function loadStaleRoute(r) {
+  const hit = readStale(`r|${r.key}`, Date.now());
+  if (!hit || !Array.isArray(hit.payload)) return null;
+  const nowMs = Date.now();
+  const bySeq = new Map();
+  let count = 0;
+  for (const [seq, etas] of hit.payload) {
+    const fresh = freshEtas(etas || [], nowMs);
+    if (fresh.length) {
+      bySeq.set(seq, { etas: fresh, remark: null });
+      count++;
+    }
+  }
+  return count ? { state: "ok", bySeq, stale: true, staleMin: hit.staleMin } : null;
+}
+
+export async function liveRouteEtas(r, opts = {}) {
+  const { prioritySeq = null, onProgress = null } = opts || {};
   const bySeq = new Map();
   if (r.src === "nlb" && !r.nlbRouteId) return { state: "none", bySeq };
+
+  // MTR Bus: single POST fetches all stops + real GPS bus coordinates!
+  if (r.src === "mtrb") {
+    const sched = await mtrBusSchedule(r.route);
+    if (!sched) return loadStaleRoute(r) || { state: "unavailable", bySeq };
+    const routeStopIds = new Set();
+    r.stopIdxs.forEach((si, i) => {
+      const stopId = store.STOPS[si]?.stopId;
+      if (!stopId) return;
+      routeStopIds.add(stopId);
+      const entry = sched.byStopId.get(stopId);
+      if (entry) bySeq.set(i + 1, { etas: entry.etas, remark: entry.remarks[0] || null });
+    });
+    const liveGpsBuses = sched.buses.filter((b) => routeStopIds.has(b.stopId));
+    saveStaleRoute(r, bySeq);
+    return { state: "ok", bySeq, liveGpsBuses };
+  }
+
   if (r.src === "kmb") {
     try {
       const raw = await fetchJson(
         `https://data.etabus.gov.hk/v1/transport/kmb/route-eta/${encodeURIComponent(r.route)}/${r.serviceType}`,
         15000,
       );
-      if (!Array.isArray(raw.data)) return { state: "unavailable", bySeq };
+      if (!Array.isArray(raw.data)) return loadStaleRoute(r) || { state: "unavailable", bySeq };
       for (const d of raw.data) {
         if (d.dir !== r.bound || d.seq == null) continue;
         const cur = bySeq.get(d.seq) || { etas: [], remark: null };
@@ -147,36 +335,69 @@ export async function liveRouteEtas(r) {
         cur.etas = [...byTime.values()].sort((a, b) => a.eta.localeCompare(b.eta));
         bySeq.set(seq, cur);
       });
+      saveStaleRoute(r, bySeq);
       return { state: "ok", bySeq };
     } catch {
-      return { state: "unavailable", bySeq };
+      return loadStaleRoute(r) || { state: "unavailable", bySeq };
     }
   }
-  let failures = 0, partial = false;
-  const deadline = Date.now() + 8000;
-  await mapLimit(
-    r.stopIdxs.map((si, i) => ({ si, seq: i + 1 })),
-    12,
-    async ({ si, seq }) => {
-      const remain = deadline - Date.now();
-      if (remain <= 0) {
-        partial = true;
-        failures++;
-        bySeq.set(seq, { etas: [], remark: null });
-        return;
-      }
-      let tId = null;
-      const res = await Promise.race([
-        liveEtasAtStop(r, store.STOPS[si]),
-        new Promise((resolve) => { tId = setTimeout(() => resolve({ etas: [], remarks: [], ok: false, timedOut: true }), remain); }),
-      ]).finally(() => { if (tId) clearTimeout(tId); });
-      if (res.timedOut) partial = true;
-      if (!res.ok) failures++;
-      bySeq.set(seq, { etas: res.etas, remark: res.remarks[0] || null });
-    },
-  );
+
+  // Citybus / NLB per-stop streaming (E / #6):
+  // Fetch GPS-nearest or highlighted stop (±3 stops) FIRST (<0.4s), emit onProgress immediately,
+  // then stream remaining stops in background chunks.
+  let failures = 0, partial = false, anyStale = false, maxStaleMin = 0;
+  const deadline = Date.now() + 9000;
+  const allItems = r.stopIdxs.map((si, i) => ({ si, seq: i + 1 }));
+  const priorityItems = [];
+  const restItems = [];
+  if (prioritySeq != null && Number.isFinite(prioritySeq)) {
+    for (const item of allItems) {
+      if (Math.abs(item.seq - prioritySeq) <= 3) priorityItems.push(item);
+      else restItems.push(item);
+    }
+    priorityItems.sort((a, b) => Math.abs(a.seq - prioritySeq) - Math.abs(b.seq - prioritySeq));
+  } else {
+    restItems.push(...allItems);
+  }
+
+  const fetchOne = async ({ si, seq }) => {
+    const remain = deadline - Date.now();
+    if (remain <= 0) {
+      partial = true;
+      failures++;
+      bySeq.set(seq, { etas: [], remark: null });
+      return;
+    }
+    let tId = null;
+    const res = await Promise.race([
+      liveEtasAtStop(r, store.STOPS[si]),
+      new Promise((resolve) => { tId = setTimeout(() => resolve({ etas: [], remarks: [], ok: false, timedOut: true }), remain); }),
+    ]).finally(() => { if (tId) clearTimeout(tId); });
+    if (res.timedOut) partial = true;
+    if (!res.ok) failures++;
+    if (res.stale) { anyStale = true; maxStaleMin = Math.max(maxStaleMin, res.staleMin || 1); }
+    bySeq.set(seq, { etas: res.etas, remark: res.remarks[0] || null });
+  };
+
+  if (priorityItems.length) {
+    await mapLimit(priorityItems, 7, fetchOne);
+    if (onProgress) onProgress({ state: "ok", bySeq, partial: true, streaming: true });
+  }
+  let doneRest = 0;
+  await mapLimit(restItems, 12, async (item) => {
+    await fetchOne(item);
+    doneRest++;
+    if (onProgress && doneRest % 8 === 0 && doneRest < restItems.length) {
+      onProgress({ state: "ok", bySeq, partial: true, streaming: true });
+    }
+  });
+
   if (failures > 0 && failures < r.stopIdxs.length) partial = true;
-  return { state: failures === r.stopIdxs.length && r.stopIdxs.length ? "unavailable" : "ok", bySeq, partial };
+  if (failures === r.stopIdxs.length && r.stopIdxs.length) {
+    return loadStaleRoute(r) || { state: "unavailable", bySeq, partial };
+  }
+  if (!anyStale) saveStaleRoute(r, bySeq);
+  return { state: "ok", bySeq, partial, stale: anyStale || undefined, staleMin: anyStale ? maxStaleMin : undefined };
 }
 
 export function etaStatusHtml(id, autoSecs) {

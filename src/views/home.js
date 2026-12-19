@@ -1,16 +1,26 @@
-import { FAV_MAX } from "../constants.js";
+import { APP_VERSION, FAV_MAX } from "../constants.js";
 import { liveEtasAtStop } from "../eta.js";
 import {
+  autoFavCollection,
   bindFavStars,
+  FAV_COLLECTIONS,
+  favColLabel,
+  favColOf,
+  favColTabLabel,
   favLabel,
   favNotFound,
   favStarHtml,
   isFavGroup,
+  loadFavColNames,
   loadFavourites,
-  moveFavourite,
+  moveFavouriteInCollection,
   orderFavouritesByDistance,
+  resolveActiveFavCollection,
   resolveFavRouteStop,
   resolveFavStop,
+  saveFavColNames,
+  setFavouriteCollection,
+  showFavModal,
 } from "../favourites.js";
 import { addLocListener, drawMap, getLocStatus, getUserLoc, locGuidanceHtml, startLocWatch } from "../map.js";
 import {
@@ -19,16 +29,20 @@ import {
   bindRouteCards,
   findPlaces,
   groupCardHtml,
+  keypadToggleBtnHtml,
+  renderRouteKeypad,
   routeCardHtml,
   searchFieldHtml,
   searchGroups,
   searchRoutes,
+  validKeypadChars,
 } from "../search.js";
+export { validKeypadChars };
 import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
 import { goBack, navigate, openBoard, openRoute, registerCleanup, state } from "../state.js";
 import { groupRoutesText, nearestGroups, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, freshEtas, mapLimit } from "../utils.js";
-import { bindSignalDismiss, getWeatherHtml } from "../weather.js";
+import { bindSignalDismiss, fetchTrafficNews, getWeatherHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
 let ensureHomeLocWatch = null;
@@ -36,6 +50,27 @@ let photoModule = null;
 
 function placeHasDistinctEn(p) {
   return Boolean(p?.nameEn && p.nameEn.trim().toLowerCase() !== String(p.nameTc || "").trim().toLowerCase());
+}
+
+function renderKeypadZone() {
+  renderRouteKeypad(document.getElementById("keypadzone"), {
+    open: state.keypadOpen,
+    query: state.routeQuery,
+    inputId: "rq",
+    keypadId: "buskeypad",
+    onChange: (next) => {
+      state.routeQuery = next;
+      state.routeLimit = 30;
+      state.routeStopLimit = 15;
+      const hasQ = Boolean(next.trim());
+      const favzone = document.getElementById("favzone");
+      if (favzone) favzone.style.display = hasQ ? "none" : "";
+      const intro = document.getElementById("searchintro");
+      if (intro) intro.style.display = hasQ ? "none" : "";
+      updateRouteResults();
+      renderKeypadZone();
+    },
+  });
 }
 
 function renderPhotoZone(zone) {
@@ -50,7 +85,7 @@ function renderPhotoZone(zone) {
     return;
   }
   zone.innerHTML = `<div class="card"><h3 style="margin:0 0 6px">📷 影相搵站</h3><p class="dim small" style="margin:0" role="status">載入影相搵站功能中…</p></div>`;
-  import("../photo.js")
+  import(`../photo.js?v=${encodeURIComponent(APP_VERSION)}`)
     .then((mod) => {
       photoModule = mod;
       const z = document.getElementById("photozone");
@@ -65,33 +100,57 @@ function renderPhotoZone(zone) {
 }
 
 function syncSearchBarButtons() {
+  const kb = document.getElementById("keypadbtn");
+  if (kb) { kb.classList.toggle("on", state.keypadOpen); kb.setAttribute("aria-expanded", String(state.keypadOpen)); }
   const nb = document.getElementById("nearbybtn");
   if (nb) { nb.classList.toggle("on", state.nearbyOpen); nb.setAttribute("aria-expanded", String(state.nearbyOpen)); }
   const pb = document.getElementById("photobtn");
   if (pb) { pb.classList.toggle("on", state.photoState.open); pb.setAttribute("aria-expanded", String(state.photoState.open)); }
 }
 
-function favOrderedEntries() {
-  const favs = loadFavourites();
+function favOrderedEntries(activeCol) {
+  const all = loadFavourites();
+  const inCol = [];
+  all.forEach((fav, origIdx) => {
+    if (favColOf(fav) === activeCol) inCol.push({ fav, origIdx, colIdx: inCol.length });
+  });
   if (state.favSortByDist && !state.favReorderMode) {
     const loc = getUserLoc();
-    if (loc && getLocStatus() === "ok") return orderFavouritesByDistance(favs, loc.lat, loc.lng);
+    if (loc && getLocStatus() === "ok") {
+      return orderFavouritesByDistance(inCol.map((x) => x.fav), loc.lat, loc.lng)
+        .map((x) => ({ fav: x.fav, origIdx: inCol[x.origIdx].origIdx, colIdx: inCol[x.origIdx].colIdx, dist: x.dist }));
+    }
   }
-  return favs.map((fav, origIdx) => ({ fav, origIdx, dist: null }));
+  return inCol.map((x) => ({ ...x, dist: null }));
 }
 
 function favouritesHtml() {
-  const favs = loadFavourites();
-  if (!favs.length) {
-    state.favReorderMode = false;
+  const allFavs = loadFavourites();
+  const activeCol = resolveActiveFavCollection(allFavs);
+  state.favCol = activeCol;
+  const counts = { work: 0, home: 0, other: 0 };
+  for (const f of allFavs) counts[favColOf(f)]++;
+  const colFavsCount = counts[activeCol];
+
+  const colTabs = `<div class="favcols" role="tablist" aria-label="常用時段分類">${FAV_COLLECTIONS.map((c) => {
+    const isOn = c.id === activeCol;
+    return `<button type="button" role="tab" class="favcolbtn${isOn ? " on" : ""}" data-favcoltab="${c.id}" aria-selected="${isOn}" title="${c.hours}">${esc(favColTabLabel(c.id))} <span style="opacity:.85;font-weight:600">(${counts[c.id]})</span></button>`;
+  }).join("")}</div>`;
+
+  const renameBar = state.favReorderMode
+    ? `<div style="display:flex;justify-content:flex-end;margin:0 0 8px"><button type="button" id="favrenamebtn" class="btn2 small accent" style="min-height:32px;padding:4px 10px">✎ 更改分類名稱</button></div>`
+    : "";
+
+  if (!allFavs.length) {
     state.favSortByDist = false;
-    return `<h2 style="font-size:16px;margin:14px 0 6px">★ 我的常用 <span class="dim small">（0/${FAV_MAX}）</span></h2><p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（最多 ${FAV_MAX} 個），之後喺度一眼睇下 3 班車。</p>`;
+    const emptyHeader = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（每分類最多 ${FAV_MAX} 個）</span></h2><button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button></div>${colTabs}${renameBar}`;
+    return emptyHeader + `<p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（每個時段分類最多 ${FAV_MAX} 個），系統會按時段自動切換並一眼睇下 3 班車。</p>`;
   }
-  if (favs.length <= 1) {
-    state.favReorderMode = false;
+
+  if (colFavsCount <= 1 && !state.favReorderMode) {
     state.favSortByDist = false;
   }
-  const entries = favOrderedEntries();
+  const entries = favOrderedEntries(activeCol);
   const locStatus = getLocStatus();
   const distNote = state.favSortByDist && !state.favReorderMode
     ? (locStatus === "denied"
@@ -102,14 +161,17 @@ function favouritesHtml() {
             ? `<p class="dim small" style="margin:2px 0 6px" role="status">正在取得你的位置以按距離排序…</p>`
             : "")
     : "";
-  const controls = favs.length > 1
-    ? `<span style="display:inline-flex;gap:6px;align-items:center">
-        <button type="button" id="favsortdist" class="btn2 small${state.favSortByDist && !state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${Boolean(state.favSortByDist && !state.favReorderMode)}">📍 最近優先</button>
-        <button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "排序"}</button>
-      </span>`
-    : "";
-  const header = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 6px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${favs.length}/${FAV_MAX}）</span></h2>${controls}</div>${distNote}`;
-  return header + entries.map(({ fav: f, origIdx, dist }, displayIdx) => {
+  const controls = `<span style="display:inline-flex;gap:6px;align-items:center">
+      ${colFavsCount > 1 ? `<button type="button" id="favsortdist" class="btn2 small${state.favSortByDist && !state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${Boolean(state.favSortByDist && !state.favReorderMode)}">📍 最近優先</button>` : ""}
+      <button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button>
+    </span>`;
+  const header = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${esc(favColLabel(activeCol))} ${colFavsCount}/${FAV_MAX}）</span></h2>${controls}</div>${colTabs}${renameBar}${distNote}`;
+
+  if (!entries.length) {
+    return header + `<p class="dim small" style="margin:6px 0">「${esc(favColLabel(activeCol))}」暫未有常用。可在此分頁直接加入車站／路線，或喺其他分頁撳「編輯」移動項目到此。</p>`;
+  }
+
+  return header + entries.map(({ fav: f, origIdx, colIdx, dist }, displayIdx) => {
     const resolved = f.kind === "stop" ? resolveFavStop(f) : null;
     const dir = f.kind === "stop" ? ((resolved ? groupRoutesText(resolved) : "") || f.dirTc || "") : "";
     const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
@@ -119,15 +181,105 @@ function favouritesHtml() {
     const main = f.kind === "stop"
       ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
       : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}${distBadge}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
-    const reorderBtns = state.favReorderMode
-      ? `<div class="favreorder"><button type="button" class="btn2" data-favmove="${origIdx}|-1" ${origIdx === 0 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移上" title="移上">↑</button><button type="button" class="btn2" data-favmove="${origIdx}|1" ${origIdx === favs.length - 1 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移下" title="移下">↓</button></div>`
+    const reorderBtns = state.favReorderMode && entries.length > 1
+      ? `<div class="favreorder"><button type="button" class="btn2" data-favmove="${colIdx}|-1" ${colIdx === 0 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移上" title="移上">↑</button><button type="button" class="btn2" data-favmove="${colIdx}|1" ${colIdx === entries.length - 1 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移下" title="移下">↓</button></div>`
       : "";
-    return `<div class="card favcard"><div class="favrow">${favStarHtml(starFav)}<button class="tapblock" data-favopen="${origIdx}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${displayIdx}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button>${reorderBtns}</div></div>`;
+    const colMover = state.favReorderMode
+      ? `<div class="favmovecol"><span class="dim" style="font-size:11px;align-self:center">分類：</span>${FAV_COLLECTIONS.map((c) => `<button type="button" class="${c.id === activeCol ? "on" : ""}" data-favsetcol="${origIdx}|${c.id}">${esc(favColLabel(c.id))}</button>`).join("")}</div>`
+      : "";
+    return `<div class="card favcard"><div class="favrow">${favStarHtml(starFav)}<button class="tapblock" data-favopen="${origIdx}" aria-label="常用 ${esc(favLabel(starFav))}，查看即時班次">${main}<span class="dim" id="favlive-${displayIdx}" style="display:block;font-size:13px;line-height:1.4">載入下 3 班車…</span></button>${reorderBtns}</div>${colMover}</div>`;
   }).join("");
 }
 
-async function loadFavouriteLive() {
-  const entries = favOrderedEntries();
+// #4: Cross-check live TD special traffic news & TD stop notices against saved favourites
+async function loadFavouriteAlerts() {
+  const zone = document.getElementById("favalerts");
+  const allFavs = loadFavourites();
+  if (!zone || !allFavs.length) return;
+  try {
+    const [traffic, noticesMod] = await Promise.all([
+      fetchTrafficNews().catch(() => []),
+      import("../notices.js").catch(() => null),
+    ]);
+    if (noticesMod) await noticesMod.loadNotices().catch(() => {});
+    const liveZone = document.getElementById("favalerts");
+    if (!liveZone || state.tab !== "search" || state.view.name !== "home") return;
+
+    const alerts = [];
+    const seen = new Set();
+    const favRouteMap = new Map(); // routeUp -> Route
+    const favStopNames = [];
+
+    for (const f of allFavs) {
+      if (f.kind === "route-stop") {
+        const target = resolveFavRouteStop(f);
+        const r = target ? store.ROUTES[target.routeIdx] : null;
+        if (r && !favRouteMap.has(r.routeUp)) favRouteMap.set(r.routeUp, r);
+        if (f.stopNameTc) favStopNames.push(f.stopNameTc);
+      } else {
+        const g = resolveFavStop(f);
+        if (g) {
+          favStopNames.push(g.nameTc);
+          for (const ri of store.groupRoutes[g.idx].keys()) {
+            const r = store.ROUTES[ri];
+            if (r && !favRouteMap.has(r.routeUp)) favRouteMap.set(r.routeUp, r);
+          }
+        }
+      }
+    }
+
+    // 1. Check live TD special traffic news first (highest priority) mentioning favourite routes
+    for (const item of traffic || []) {
+      const body = [item?.headingTc, item?.detailTc, item?.contentTc].filter(Boolean).join(" · ");
+      if (!body) continue;
+      for (const [rt, r] of favRouteMap.entries()) {
+        const re = new RegExp(`(?:^|[^A-Z0-9])${rt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:[^A-Z0-9]|$)`, "i");
+        if (re.test(body)) {
+          const k = `t|${rt}|${body.slice(0, 40)}`;
+          if (!seen.has(k)) {
+            seen.add(k);
+            alerts.push({ routeIdx: r.idx, badge: rt, title: body.slice(0, 90), kind: "即時交通" });
+          }
+        }
+      }
+    }
+
+    // 2. Check active TD bus notices for favourite routes
+    if (noticesMod) {
+      for (const r of favRouteMap.values()) {
+        const ns = noticesMod.noticesForRoute(r).filter((n) => n.status === "active");
+        for (const n of ns) {
+          const k = `n|${r.routeUp}|${n.title}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          alerts.push({
+            routeIdx: r.idx,
+            badge: r.route,
+            title: n.title || n.summary || "特別交通通告",
+            kind: "通告",
+          });
+        }
+      }
+    }
+
+    if (!alerts.length) {
+      liveZone.innerHTML = "";
+      return;
+    }
+    const topRoutes = [...new Set(alerts.map((a) => a.badge))].slice(0, 3).join("、");
+    const openByDefault = alerts.length <= 2 ? " open" : "";
+    liveZone.innerHTML = `<details class="favalert"${openByDefault}>
+      <summary><span>⚠️ 常用路線交通提醒（${esc(topRoutes)}${alerts.length > 1 ? ` 等 ${alerts.length} 項` : ""}）</span><span class="dim small">查看 ▾</span></summary>
+      <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">
+        ${alerts.slice(0, 6).map((a) => `<button type="button" class="tapblock" data-route="${a.routeIdx}" style="padding:4px 0;border-top:1px solid var(--border)"><span class="routeno" style="font-size:14px">${esc(a.badge)}</span> <span class="badge" style="background:var(--surface2);color:var(--accent)">${esc(a.kind)}</span> <span class="small">${esc(a.title)}</span></button>`).join("")}
+      </div>
+    </details>`;
+    bindRouteCards(liveZone, "返回搜尋");
+  } catch { /* non-fatal */ }
+}
+
+async function loadFavouriteLive(activeCol) {
+  const entries = favOrderedEntries(activeCol);
   await mapLimit(entries, 5, async ({ fav: f }, i) => {
     const zone = document.getElementById(`favlive-${i}`);
     if (!zone) return;
@@ -141,15 +293,16 @@ async function loadFavouriteLive() {
         if (!etas.length) { zone.innerHTML = `${esc(res.remarks[0] || serviceLabel(r) || "暫無班次資料")} · 點按查看`; return; }
         const favFlags = annotateFirstLast(r, target.seq, etas);
         const nowMs = Date.now();
-        zone.innerHTML = etas.map((e, idx) => `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block">${idx === 0 ? "下一班" : "其後"} · ${countdownText(e.eta, nowMs)}（${clockOf(e.eta)}）${favFlags[idx]?.isLast ? `<span class="badge last">尾班車</span>` : ""}</span>`).join("")
+        const staleTag = res.stale ? `<span class="dim" style="font-size:11px"> · 暫用 ${res.staleMin} 分鐘前估算</span>` : "";
+        zone.innerHTML = etas.map((e, idx) => `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block">${idx === 0 ? "下一班" : "其後"} · ${countdownText(e.eta, nowMs)}（${clockOf(e.eta)}）${favFlags[idx]?.isLast ? `<span class="badge last">尾班車</span>` : ""}${idx === 0 ? staleTag : ""}</span>`).join("")
           + lastEtaHtml(etas, r, target.seq);
       } else {
         const g = resolveFavStop(f);
         if (!g) { zone.textContent = "搵唔到呢個車站，請移除再加入。"; return; }
-        const entries = [...store.groupRoutes[g.idx].entries()]
+        const stopEntries = [...store.groupRoutes[g.idx].entries()]
           .map(([routeIdx, info]) => ({ r: store.ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }))
           .filter((e) => !(e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length));
-        const results = await mapLimit(entries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]) }));
+        const results = await mapLimit(stopEntries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]) }));
         const nowMs = Date.now();
         const upcoming = results
           .flatMap((x) => {
@@ -161,8 +314,10 @@ async function loadFavouriteLive() {
           .filter((x, idx, arr) => arr.findIndex((y) => y.r.route === x.r.route && y.eta.slice(0, 16) === x.eta.slice(0, 16)) === idx)
           .slice(0, 3);
         if (!upcoming.length) { zone.textContent = "暫無班次資料 · 點按查看"; return; }
-        zone.innerHTML = upcoming.map((x, idx) => `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block"><span class="routeno" style="font-size:15px;text-decoration:none">${esc(x.r.route)}</span> 往${esc(x.r.destTc)} · ${countdownText(x.eta, nowMs)}（${clockOf(x.eta)}）${x.isLast ? `<span class="badge last">尾班車</span>` : ""}</span>`).join("")
-          + upcoming.filter((x) => x.isLast).map((x) => lastBusCountdownHtml(x.eta, true)).join("");
+        zone.innerHTML = upcoming.map((x, idx) =>
+          `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block"><span class="routeno" style="font-size:15px;text-decoration:none">${esc(x.r.route)}</span> 往${esc(x.r.destTc)} · ${countdownText(x.eta, nowMs)}（${clockOf(x.eta)}）${x.isLast ? `<span class="badge last">尾班車</span>` : ""}</span>`
+          + (x.isLast ? lastBusCountdownHtml(x.eta, true, undefined, x.r.route) : ""),
+        ).join("");
       }
     } catch {
       zone.textContent = "未能載入班次 · 點按查看";
@@ -175,6 +330,16 @@ function renderFavZone() {
   if (!favzone) return;
   favzone.innerHTML = favouritesHtml();
   const favs = loadFavourites();
+  const activeCol = state.favCol || resolveActiveFavCollection(favs);
+
+  favzone.querySelectorAll("[data-favcoltab]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.favCol = b.dataset.favcoltab;
+      state.favColManual = true;
+      state.favReorderMode = false;
+      renderFavZone();
+    });
+  });
   favzone.querySelectorAll("[data-favopen]").forEach((b) => {
     b.addEventListener("click", () => {
       const f = favs[+b.dataset.favopen];
@@ -196,6 +361,34 @@ function renderFavZone() {
     if (state.favReorderMode) state.favSortByDist = false;
     renderFavZone();
   });
+  favzone.querySelector("#favrenamebtn")?.addEventListener("click", () => {
+    const names = loadFavColNames();
+    const wrap = showFavModal(`
+      <p class="bold" style="font-size:18px;margin:0 0 4px">更改常用分類名稱</p>
+      <p class="dim small" style="margin:0 0 10px">自訂 3 個時段分類名稱（最多 8 字，留空會恢復預設）。</p>
+      ${FAV_COLLECTIONS.map((c) => `<label class="dim small" style="display:block;margin-bottom:8px">${c.icon} ${c.hours}<input type="text" id="favcolinp-${c.id}" maxlength="8" value="${esc(names[c.id])}" placeholder="${esc(c.short)}" style="width:100%;margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2);color:var(--text)"></label>`).join("")}
+      <div style="display:flex;justify-content:flex-end;margin:4px 0 8px"><button type="button" class="dim small" id="favrenamereset" style="text-decoration:underline;min-height:28px">恢復預設名稱</button></div>
+      <div class="row">
+        <button type="button" class="cancel" id="favrenamecancel">取消</button>
+        <button type="button" class="confirm" id="favrenamesave">儲存</button>
+      </div>
+    `);
+    wrap.querySelector("#favrenamecancel")?.addEventListener("click", () => wrap.remove());
+    wrap.querySelector("#favrenamereset")?.addEventListener("click", () => {
+      saveFavColNames({ work: "", home: "", other: "" });
+      wrap.remove();
+      renderFavZone();
+    });
+    wrap.querySelector("#favrenamesave")?.addEventListener("click", () => {
+      saveFavColNames({
+        work: wrap.querySelector("#favcolinp-work")?.value ?? "",
+        home: wrap.querySelector("#favcolinp-home")?.value ?? "",
+        other: wrap.querySelector("#favcolinp-other")?.value ?? "",
+      });
+      wrap.remove();
+      renderFavZone();
+    });
+  });
   favzone.querySelector("#favsortdist")?.addEventListener("click", () => {
     state.favSortByDist = !state.favSortByDist;
     if (state.favSortByDist) {
@@ -208,12 +401,26 @@ function renderFavZone() {
   favzone.querySelectorAll("[data-favmove]").forEach((b) => {
     b.addEventListener("click", (e) => {
       e.stopPropagation();
-      const [idx, delta] = b.dataset.favmove.split("|").map(Number);
-      moveFavourite(idx, delta);
+      const [colIdx, delta] = b.dataset.favmove.split("|").map(Number);
+      moveFavouriteInCollection(activeCol, colIdx, delta);
       renderFavZone();
     });
   });
-  loadFavouriteLive();
+  favzone.querySelectorAll("[data-favsetcol]").forEach((b) => {
+    b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const [origIdxStr, nextCol] = b.dataset.favsetcol.split("|");
+      const res = setFavouriteCollection(+origIdxStr, nextCol);
+      if (res.full) {
+        const wrap = showFavModal(`<p class="bold" style="font-size:18px;margin:0">「${esc(favColLabel(nextCol))}」已滿（${FAV_MAX}/${FAV_MAX}）</p><p class="dim small">請先喺該分類移除一個常用再移動。</p><button type="button" class="wide" id="favok">知道</button>`);
+        wrap.querySelector("#favok").addEventListener("click", () => wrap.remove());
+      } else {
+        renderFavZone();
+      }
+    });
+  });
+  loadFavouriteLive(activeCol);
+  loadFavouriteAlerts();
 }
 
 function nearbyBodyHtml() {
@@ -300,17 +507,19 @@ function updateRouteResults() {
 export function renderSearch($app) {
   $app.innerHTML = `
     <h1>香港巴士路線及到站時間</h1>
-    <p class="sub">涵蓋九巴、龍運、城巴及嶼巴路線 · 即時班次來自運輸署及營辦商公開數據，開啟頁面後直接向官方數據源查詢。</p>
+    <p class="sub">涵蓋九巴、龍運、城巴、嶼巴及港鐵巴士 · 即時班次來自運輸署及營辦商公開數據，開啟頁面後直接向官方數據源查詢。</p>
     <div id="weatherzone">${getWeatherHtml()}</div>${peakNowBanner()}
-    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("rq", "路線、車站或地點（如 1A、尖沙咀）", state.routeQuery, "搜尋路線、車站或地點")}<button type="button" class="iconbtn${state.nearbyOpen ? " on" : ""}" id="nearbybtn" aria-expanded="${state.nearbyOpen}" aria-label="附近車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button><button type="button" class="iconbtn${state.photoState.open ? " on" : ""}" id="photobtn" aria-expanded="${state.photoState.open}" aria-label="影相搵站"><span class="ic" aria-hidden="true">📷</span><span class="lb" aria-hidden="true">影相</span></button></div></div>
+    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("rq", "路線、車站或地點（如 1A、K51）", state.routeQuery, "搜尋路線、車站或地點")}${keypadToggleBtnHtml("keypadbtn", state.keypadOpen, "巴士路線鍵盤")}<button type="button" class="iconbtn${state.nearbyOpen ? " on" : ""}" id="nearbybtn" aria-expanded="${state.nearbyOpen}" aria-label="附近車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button><button type="button" class="iconbtn${state.photoState.open ? " on" : ""}" id="photobtn" aria-expanded="${state.photoState.open}" aria-label="影相搵站"><span class="ic" aria-hidden="true">📷</span><span class="lb" aria-hidden="true">影相</span></button></div></div>
+    <div id="keypadzone"></div>
     <div id="nearbyzone"></div>
     <div id="photozone"></div>
     <div id="favzone" style="${state.routeQuery.trim() ? "display:none" : ""}"></div>
     <div id="rresults"></div>
-    <p id="searchintro" class="dim" style="${state.routeQuery.trim() ? "display:none" : ""}">涵蓋九巴、龍運、城巴及嶼巴。輸入路線編號、車站或地點名稱，結果會標明「路線」定「車站 / 地點」；點選路線睇沿途各站即時班次，點選車站睇嗰站所有路線。</p>
+    <p id="searchintro" class="dim" style="${state.routeQuery.trim() ? "display:none" : ""}">涵蓋九巴、龍運、城巴、嶼巴及港鐵巴士。輸入路線編號、車站或地點名稱，結果會標明「路線」定「車站 / 地點」；點選路線睇沿途各站即時班次，點選車站睇嗰站所有路線。</p>
     ${footerHtml()}`;
 
   bindSignalDismiss();
+  renderKeypadZone();
   renderPhotoZone(document.getElementById("photozone"));
   renderFavZone();
   updateNearbyZone();
@@ -334,9 +543,23 @@ export function renderSearch($app) {
   registerCleanup(() => { if (ensureHomeLocWatch === attachNearbyLoc) ensureHomeLocWatch = null; });
   if (state.nearbyOpen || state.favSortByDist) attachNearbyLoc();
 
+  document.getElementById("keypadbtn").addEventListener("click", () => {
+    state.keypadOpen = !state.keypadOpen;
+    if (state.keypadOpen) {
+      state.nearbyOpen = false;
+      state.photoState.open = false;
+      updateNearbyZone();
+      renderPhotoZone(document.getElementById("photozone"));
+    }
+    syncSearchBarButtons();
+    renderKeypadZone();
+  });
+
   document.getElementById("nearbybtn").addEventListener("click", () => {
     state.nearbyOpen = !state.nearbyOpen;
     if (state.nearbyOpen) {
+      state.keypadOpen = false;
+      renderKeypadZone();
       startLocWatch();
       attachNearbyLoc();
     }
@@ -347,7 +570,11 @@ export function renderSearch($app) {
 
   document.getElementById("photobtn").addEventListener("click", () => {
     state.photoState.open = !state.photoState.open;
-    if (state.photoState.open) startLocWatch();
+    if (state.photoState.open) {
+      state.keypadOpen = false;
+      renderKeypadZone();
+      startLocWatch();
+    }
     renderPhotoZone(document.getElementById("photozone"));
     syncSearchBarButtons();
     if (state.photoState.open) document.getElementById("photozone")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -371,6 +598,7 @@ export function renderSearch($app) {
       renderPhotoZone(document.getElementById("photozone"));
     }
     syncSearchBarButtons();
+    if (state.keypadOpen) renderKeypadZone();
     updateRouteResults();
   });
 

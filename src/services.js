@@ -105,12 +105,20 @@ export function normalizeServices(services, bands) {
         specialLast = undefined;
       }
     }
-    perDay.push(specialLast != null ? { first, last, specialLast } : { first, last });
+    const allExact = entries.every((x) => Array.isArray(x.exact) && x.exact.length > 0);
+    const exactList = allExact ? [...new Set(entries.flatMap((x) => x.exact))].sort((a, b) => a - b) : null;
+    const exact = exactList && exactList.length <= 6 && specialLast == null ? exactList : null;
+    perDay.push({
+      first,
+      last,
+      ...(specialLast != null ? { specialLast } : {}),
+      ...(exact ? { exact } : {}),
+    });
   }
   const groups = new Map();
   perDay.forEach((x, d) => {
     if (!x) return;
-    const key = `${x.first}|${x.last}|${x.specialLast ?? ""}`;
+    const key = `${x.first}|${x.last}|${x.specialLast ?? ""}|${x.exact ? x.exact.join("/") : ""}`;
     const g = groups.get(key);
     if (g) g.days.push(d);
     else groups.set(key, { days: [d], ...x });
@@ -120,6 +128,7 @@ export function normalizeServices(services, bands) {
     first: g.first,
     last: g.last,
     ...(g.specialLast != null ? { specialLast: g.specialLast } : {}),
+    ...(g.exact ? { exact: g.exact } : {}),
   }));
 }
 
@@ -129,11 +138,17 @@ export function serviceHoursSummary(services) {
     for (let d = 0; d < 7; d++) {
       if (s.days[d] !== "1") continue;
       const cur = perDay[d];
-      if (!cur) perDay[d] = { first: s.first, last: s.last, specialLast: s.specialLast };
+      if (!cur) perDay[d] = { first: s.first, last: s.last, specialLast: s.specialLast, exact: s.exact ? [...s.exact] : null };
       else {
         cur.first = Math.min(cur.first, s.first);
         cur.last = Math.max(cur.last, s.last);
         if (s.specialLast != null) cur.specialLast = Math.max(cur.specialLast ?? 0, s.specialLast);
+        if (cur.exact && s.exact) {
+          const merged = [...new Set([...cur.exact, ...s.exact])].sort((a, b) => a - b);
+          cur.exact = merged.length <= 6 ? merged : null;
+        } else {
+          cur.exact = null;
+        }
       }
     }
   }
@@ -141,14 +156,17 @@ export function serviceHoursSummary(services) {
   const groups = new Map();
   perDay.forEach((x, d) => {
     if (!x) return;
-    const key = `${x.first}-${x.last}-${x.specialLast ?? ""}`;
+    const key = `${x.first}-${x.last}-${x.specialLast ?? ""}-${x.exact ? x.exact.join("/") : ""}`;
     const g = groups.get(key);
     if (g) g.days.push(d);
-    else groups.set(key, { days: [d], first: x.first, last: x.last, specialLast: x.specialLast });
+    else groups.set(key, { days: [d], first: x.first, last: x.last, specialLast: x.specialLast, exact: x.exact });
   });
-  const parts = [...groups.values()].map(
-    (g) => `${serviceDaysLabel(g.days)} ${fmtMin(g.first)}${g.last !== g.first ? `–${fmtMin(g.last)}` : ""}${g.specialLast != null && g.specialLast > g.last ? `（特別班次至 ${fmtMin(g.specialLast)}）` : ""}`,
-  );
+  const parts = [...groups.values()].map((g) => {
+    const timeStr = g.exact?.length
+      ? g.exact.map(fmtMin).join("、")
+      : `${fmtMin(g.first)}${g.last !== g.first ? `–${fmtMin(g.last)}` : ""}`;
+    return `${serviceDaysLabel(g.days)} ${timeStr}${g.specialLast != null && g.specialLast > g.last ? `（特別班次至 ${fmtMin(g.specialLast)}）` : ""}`;
+  });
   if (!perDay[6]) parts.push("公眾假期不設服務");
   return parts.join(" · ");
 }
@@ -283,10 +301,11 @@ export function lastBusMins(iso, isLast, nowMs = Date.now()) {
   return Number.isFinite(mins) && mins <= 60 && mins >= -3 ? mins : null;
 }
 
-export function lastBusCountdownHtml(iso, isLast, verb) {
+export function lastBusCountdownHtml(iso, isLast, verb, routeLabel) {
   const mins = lastBusMins(iso, isLast);
   if (mins == null) return "";
-  return `<span class="lastcount" role="alert">⏰ 尾班車倒數：${mins <= 0 ? `即將${verb || "到站"}` : `仲有 ${mins} 分鐘`}（${clockOf(iso)} ${verb || "到站"}）· 錯過就冇車</span>`;
+  const prefix = routeLabel ? `${esc(routeLabel)} ` : "";
+  return `<span class="lastcount" role="alert">⏰ ${prefix}尾班車倒數：${mins <= 0 ? `即將${verb || "到站"}` : `仲有 ${mins} 分鐘`}（${clockOf(iso)} ${verb || "到站"}）· 錯過就冇車</span>`;
 }
 
 export function lastEtaHtml(etas, r, seq, verb) {

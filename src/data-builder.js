@@ -295,7 +295,8 @@ export function applyTdGtfs(routes, routeStops, masks, gtfsTexts) {
     }
   }
 
-  // Also include fixed-departure trips from trips.txt for service first/last coverage
+  // Also include fixed-departure trips from trips.txt for service first/last coverage & exact bands
+  const fixedDepsByDir = new Map();
   const trRouteCol = tripsCsv.cols.route_id;
   const trSidCol = tripsCsv.cols.service_id;
   const trTidCol = tripsCsv.cols.trip_id;
@@ -308,7 +309,13 @@ export function applyTdGtfs(routes, routeStops, masks, gtfsTexts) {
       const mask = calMaskById.get(String(row[trSidCol] || "").trim() || m[3]);
       if (!mask) continue;
       const depMin = parseInt(m[4], 10) * 60 + parseInt(m[5], 10);
-      addRange(`${m[1]}|${m[2]}`, mask, depMin, depMin);
+      const dirKey = `${m[1]}|${m[2]}`;
+      addRange(dirKey, mask, depMin, depMin);
+      let byMask = fixedDepsByDir.get(dirKey);
+      if (!byMask) { byMask = new Map(); fixedDepsByDir.set(dirKey, byMask); }
+      let arr = byMask.get(mask);
+      if (!arr) { arr = []; byMask.set(mask, arr); }
+      arr.push(depMin);
     }
   }
 
@@ -339,14 +346,27 @@ export function applyTdGtfs(routes, routeStops, masks, gtfsTexts) {
     const cands = (tdByNo.get(String(r[3]).toUpperCase()) || []).filter((tr) => tdCoMatches(tr.cos, r[1], r[2]));
     if (!cands.length) continue;
 
-    const fOrigEn = flat(r[7]), fDestEn = flat(r[9]);
+    const normEn = (s) => flat(s).replace(/MACAU/gi, "MACAO").replace(/BUSTERMINUS|PUBLICTRANSPORTINTERCHANGE/gi, "").trim();
+    const fOrigEn = normEn(r[7]), fDestEn = normEn(r[9]);
     let matchedRouteId = null;
     let matchedSeq = null;
     for (const tr of cands) {
-      const tOrig = flat(tr.origEn), tDest = flat(tr.destEn);
+      const tOrig = normEn(tr.origEn), tDest = normEn(tr.destEn);
       if (tOrig && tDest && fOrigEn && fDestEn) {
         if (tOrig === fOrigEn && tDest === fDestEn) { matchedRouteId = tr.routeId; matchedSeq = "1"; break; }
         if (tOrig === fDestEn && tDest === fOrigEn) { matchedRouteId = tr.routeId; matchedSeq = "2"; break; }
+      }
+    }
+    if (!matchedRouteId && fOrigEn && fDestEn) {
+      for (const tr of cands) {
+        const tOrig = normEn(tr.origEn), tDest = normEn(tr.destEn);
+        if (!tOrig || !tDest) continue;
+        const origOk = tOrig.includes(fOrigEn) || fOrigEn.includes(tOrig);
+        const destOk = tDest.includes(fDestEn) || fDestEn.includes(tDest);
+        if (origOk && destOk) { matchedRouteId = tr.routeId; matchedSeq = "1"; break; }
+        const revOrigOk = tOrig.includes(fDestEn) || fDestEn.includes(tOrig);
+        const revDestOk = tDest.includes(fOrigEn) || fOrigEn.includes(tDest);
+        if (revOrigOk && revDestOk) { matchedRouteId = tr.routeId; matchedSeq = "2"; break; }
       }
     }
     if (!matchedRouteId && cands.length === 1) {
@@ -397,12 +417,31 @@ export function applyTdGtfs(routes, routeStops, masks, gtfsTexts) {
         if (nextSvcStr) r[13] = nextSvcStr;
         gtfsSchedulesUpdated++;
       }
-    } else if (dirRanges && dirRanges.size && !r[13]) {
-      r[13] = [...dirRanges.entries()]
+    } else if (dirRanges && dirRanges.size) {
+      const fixedMap = fixedDepsByDir.get(dirKey);
+      const nextSvcStr = [...dirRanges.entries()]
         .sort((a, b) => a[0].localeCompare(b[0]))
-        .map(([m, rg]) => `${m},${rg.first},${rg.last}`)
+        .map(([m, rg]) => {
+          const uniq = fixedMap?.get(m) ? [...new Set(fixedMap.get(m))].sort((a, b) => a - b) : null;
+          const exactSuffix = uniq && uniq.length >= 2 && uniq.length <= 6 ? `,${uniq.join("/")}` : "";
+          return `${m},${rg.first},${rg.last}${exactSuffix}`;
+        })
         .join(";");
-      gtfsSchedulesUpdated++;
+      const fixedBands = [];
+      if (fixedMap) {
+        for (const [m, deps] of [...fixedMap.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+          const uniq = [...new Set(deps)].sort((a, b) => a - b);
+          if (!uniq.length) continue;
+          const gap = uniq.length > 1 ? Math.max(1, Math.round((uniq[uniq.length - 1] - uniq[0]) / (uniq.length - 1))) : 60;
+          fixedBands.push(`${getMaskIdx(m)},${uniq[0]},${uniq[uniq.length - 1]},${gap}`);
+        }
+      }
+      const nextBandsStr = fixedBands.join(";");
+      if (nextSvcStr !== r[13] || (nextBandsStr && nextBandsStr !== r[17])) {
+        r[13] = nextSvcStr;
+        if (nextBandsStr) r[17] = nextBandsStr;
+        gtfsSchedulesUpdated++;
+      }
     }
   }
 
@@ -438,6 +477,96 @@ export function extractPoleCode(nameTc, nameEn) {
   return m ? m[1] : null;
 }
 
+// Ingest official MTR Bus (港鐵巴士 K12-K18, K51-K76, 506) routes, stops, and Octopus fares from opendata.mtr.com.hk CSVs.
+export function applyMtrBusFeeds({ routesCsv, stopsCsv, faresCsv, ensureStop, stops, routes, routeStops, routeBySrcDir }) {
+  const rParsed = parseCsvRows(routesCsv);
+  const sParsed = parseCsvRows(stopsCsv);
+  const fParsed = parseCsvRows(faresCsv);
+
+  // Fare lookup by REFERENCE_ID / ROUTE_ID
+  const fareByRef = new Map();
+  for (const row of fParsed.rows) {
+    const ref = (row[fParsed.cols.REFERENCE_ID] || row[fParsed.cols.ROUTE_ID] || "").trim().toUpperCase();
+    const adult = parseFloat(row[fParsed.cols.FARE_OCTO_ADULT]);
+    if (ref && Number.isFinite(adult) && adult > 0) fareByRef.set(ref, adult);
+  }
+
+  // Group stop rows by REFERENCE_ID|DIRECTION
+  const stopsByRefDir = new Map();
+  for (const row of sParsed.rows) {
+    const routeId = (row[sParsed.cols.ROUTE_ID] || "").trim().toUpperCase();
+    const refId = (row[sParsed.cols.REFERENCE_ID] || routeId).trim().toUpperCase();
+    const dir = (row[sParsed.cols.DIRECTION] || "O").trim().toUpperCase();
+    const seq = parseInt(row[sParsed.cols.STATION_SEQNO], 10);
+    const stopId = (row[sParsed.cols.STATION_ID] || "").trim();
+    const lat = parseFloat(row[sParsed.cols.STATION_LATITUDE]);
+    const lng = parseFloat(row[sParsed.cols.STATION_LONGITUDE]);
+    const nameTc = cleanName(row[sParsed.cols.STATION_NAME_CHI] || "");
+    const nameEn = cleanName(row[sParsed.cols.STATION_NAME_ENG] || "");
+    if (!refId || !stopId || !Number.isFinite(seq)) continue;
+    const key = `${refId}|${dir}`;
+    let list = stopsByRefDir.get(key);
+    if (!list) { list = []; stopsByRefDir.set(key, list); }
+    list.push({ seq, stopId, lat, lng, nameTc, nameEn });
+  }
+
+  let added = 0, updated = 0;
+  for (const row of rParsed.rows) {
+    const routeId = (row[rParsed.cols.ROUTE_ID] || "").trim().toUpperCase();
+    const refId = (row[rParsed.cols.REFERENCE_ID] || routeId).trim().toUpperCase();
+    // Keep main regular MTR Bus routes (REFERENCE_ID === ROUTE_ID) to avoid duplicate short-working clutter
+    if (!routeId || refId !== routeId) continue;
+    const nameChi = cleanName(row[rParsed.cols.ROUTE_NAME_CHI] || "");
+    const nameEng = cleanName(row[rParsed.cols.ROUTE_NAME_ENG] || "");
+    const isCircular = (row[rParsed.cols.IS_CIRCULAR] || "").trim() === "1";
+    const adultFare = fareByRef.get(refId) ?? fareByRef.get(routeId) ?? null;
+
+    for (const bound of ["O", "I"]) {
+      const list = (stopsByRefDir.get(`${refId}|${bound}`) || []).slice().sort((a, b) => a.seq - b.seq);
+      if (list.length < 2) continue;
+      const stopIdxs = list.map((st) => ensureStop("MTRB", st.stopId, st.nameTc, st.nameEn, st.lat, st.lng));
+      const first = list[0];
+      const last = list[list.length - 1];
+      let origTc = first.nameTc, origEn = first.nameEn, destTc = last.nameTc, destEn = last.nameEn;
+      if (isCircular && bound === "O") {
+        const mTc = /^(.+?)至(.+)$/.exec(nameChi);
+        const mEn = /^(.+?)\s+to\s+(.+)$/i.exec(nameEng);
+        if (mTc) { origTc = cleanName(mTc[1]); destTc = cleanName(mTc[2]); }
+        if (mEn) { origEn = cleanName(mEn[1]); destEn = cleanName(mEn[2]); }
+      }
+      // Estimate journey duration from cumulative stop-to-stop distance (~20 km/h feeder bus average)
+      let distM = 0;
+      for (let i = 1; i < list.length; i++) {
+        distM += haversineM(list[i - 1].lat, list[i - 1].lng, list[i].lat, list[i].lng);
+      }
+      const estMin = Math.max(8, Math.min(75, Math.round((distM * 1.25) / 340)));
+
+      const dirKey = `mtrb|${routeId}|${bound}|1`;
+      const existing = routeBySrcDir.get(dirKey);
+      if (existing != null) {
+        const r = routes[existing];
+        r[6] = origTc; r[7] = origEn; r[8] = destTc; r[9] = destEn;
+        if (adultFare != null) r[10] = adultFare;
+        if (r[12] == null) r[12] = estMin;
+        routeStops[existing] = stopIdxs;
+        updated++;
+      } else {
+        const ri = routes.length;
+        routes.push([
+          `MTRB|${routeId}|${bound}|1`, "MTRB", "MTRB", routeId, bound, 1,
+          origTc, origEn, destTc, destEn,
+          adultFare, null, estMin, "", "mtrb", null, null, "",
+        ]);
+        routeStops.push(stopIdxs);
+        routeBySrcDir.set(dirKey, ri);
+        added++;
+        updated++;
+      }
+    }
+  }
+  return { added, updated };
+}
+
 export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, opts = {}) {
   const headers = opts.headers;
   const capRetries = (r) => (opts.maxRetries != null ? Math.min(r, opts.maxRetries) : r);
@@ -455,6 +584,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   const stopIdxByKey = new Map(stops.map((st, i) => [`${cos[st[0]]}|${st[1]}`, i]));
   const newStopIdxs = [];
   const ensureStop = (co, stopId, nameTc, nameEn, lat, lng) => {
+    if (!cos.includes(co)) cos.push(co);
     const key = `${co}|${stopId}`;
     const poleCode = co === "KMB" ? extractPoleCode(nameTc, nameEn) : null;
     const existing = stopIdxByKey.get(key);
@@ -818,7 +948,24 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     ctbUpdated++;
   }
 
-  const anyUpdated = kmbRoutes.length > 0 || kmbSeqUpdated > 0 || nlbUpdated > 0 || ctbUpdated > 0;
+  // Optional MTR Bus (港鐵巴士 K51-K76 / 506 / K12-K18) official CSV ingestion (server-side in GitHub Actions)
+  let mtrbUpdated = 0;
+  if (opts.enrichMtrBus) {
+    onProgress("更新港鐵巴士路線、車站及車費中…");
+    try {
+      const [routesCsv, stopsCsv, faresCsv] = await Promise.all([
+        fetchText("https://opendata.mtr.com.hk/data/mtr_bus_routes.csv", 30000, headers),
+        fetchText("https://opendata.mtr.com.hk/data/mtr_bus_stops.csv", 30000, headers),
+        fetchText("https://opendata.mtr.com.hk/data/mtr_bus_fares.csv", 30000, headers),
+      ]);
+      const mtrRes = applyMtrBusFeeds({ routesCsv, stopsCsv, faresCsv, ensureStop, stops, routes, routeStops, routeBySrcDir });
+      mtrbUpdated = mtrRes.updated;
+      addedRoutes += mtrRes.added;
+      updatedSeqs += mtrRes.updated;
+    } catch { /* non-fatal: keep existing MTR Bus snapshot */ }
+  }
+
+  const anyUpdated = kmbRoutes.length > 0 || kmbSeqUpdated > 0 || nlbUpdated > 0 || ctbUpdated > 0 || mtrbUpdated > 0;
   if (!anyUpdated) {
     throw new Error(`所有官方數據源暫時未能下載（${failures.join("；") || "網絡錯誤"}）`);
   }
@@ -919,6 +1066,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     kmbUnknownFailed,
     nlbUpdated,
     ctbUpdated,
+    mtrbUpdated,
     tdEnrichedFares,
     tdUpdatedFares,
     tdEnrichedTimes,

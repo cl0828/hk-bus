@@ -1,7 +1,76 @@
-import { FAV_KEY, FAV_MAX } from "./constants.js";
+import { FAV_COL_NAMES_KEY, FAV_KEY, FAV_MAX } from "./constants.js";
+import { state } from "./state.js";
 import { lsGet, lsSet } from "./storage.js";
 import { groupRoutesText, store } from "./store.js";
-import { cleanName, esc, haversineM } from "./utils.js";
+import { cleanName, esc, haversineM, hktParts } from "./utils.js";
+
+export const FAV_COLLECTIONS = [
+  { id: "work", icon: "🌅", label: "🌅 返工", short: "返工", hours: "05:00–11:59" },
+  { id: "home", icon: "🌆", label: "🌆 放工", short: "放工", hours: "16:00–22:59" },
+  { id: "other", icon: "⭐", label: "⭐ 其他", short: "其他", hours: "其他時段" },
+];
+const VALID_COLS = new Set(["work", "home", "other"]);
+let colNamesCache = null;
+
+export function loadFavColNames() {
+  if (colNamesCache) return colNamesCache;
+  const defaults = { work: "返工", home: "放工", other: "其他" };
+  try {
+    const raw = JSON.parse(lsGet(FAV_COL_NAMES_KEY, "{}"));
+    for (const id of VALID_COLS) {
+      const v = typeof raw?.[id] === "string" ? raw[id].trim().slice(0, 8) : "";
+      if (v) defaults[id] = v;
+    }
+  } catch { /* keep defaults */ }
+  colNamesCache = defaults;
+  return colNamesCache;
+}
+
+export function saveFavColNames(next) {
+  const cur = loadFavColNames();
+  const merged = { ...cur };
+  const defaults = { work: "返工", home: "放工", other: "其他" };
+  for (const id of VALID_COLS) {
+    if (next && Object.prototype.hasOwnProperty.call(next, id)) {
+      const v = String(next[id] ?? "").trim().slice(0, 8);
+      merged[id] = v || defaults[id];
+    }
+  }
+  colNamesCache = merged;
+  lsSet(FAV_COL_NAMES_KEY, JSON.stringify(merged));
+  return merged;
+}
+
+export function favColLabel(colId) {
+  const names = loadFavColNames();
+  return names[colId] || names.other || "其他";
+}
+
+export function favColTabLabel(colId) {
+  const meta = FAV_COLLECTIONS.find((c) => c.id === colId) || FAV_COLLECTIONS[2];
+  return `${meta.icon} ${favColLabel(meta.id)}`;
+}
+
+export function favColOf(f) {
+  return f && VALID_COLS.has(f.col) ? f.col : "other";
+}
+
+export function autoFavCollection(nowMs = Date.now()) {
+  const h = Math.floor(hktParts(nowMs).minutes / 60);
+  if (h >= 5 && h < 12) return "work";
+  if (h >= 16 && h < 23) return "home";
+  return "other";
+}
+
+export function resolveActiveFavCollection(favs = loadFavourites(), nowMs = Date.now()) {
+  if (state.favColManual && VALID_COLS.has(state.favCol)) return state.favCol;
+  const auto = autoFavCollection(nowMs);
+  if (favs.some((f) => favColOf(f) === auto)) return auto;
+  for (const c of FAV_COLLECTIONS) {
+    if (favs.some((f) => favColOf(f) === c.id)) return c.id;
+  }
+  return auto;
+}
 
 // In-memory cached favourites (fixes thousands of localStorage.getItem + JSON.parse calls inside sort/render loops!)
 let favCache = null;
@@ -19,7 +88,21 @@ export function invalidateFavouritesCache() {
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
     if (e.key === FAV_KEY) invalidateFavouritesCache();
+    if (e.key === FAV_COL_NAMES_KEY) colNamesCache = null;
   });
+}
+
+function enforcePerColCap(list) {
+  const counts = { work: 0, home: 0, other: 0 };
+  const out = [];
+  for (const raw of list) {
+    if (!raw || typeof raw.id !== "string" || (raw.kind !== "stop" && raw.kind !== "route-stop")) continue;
+    const col = favColOf(raw);
+    if (counts[col] >= FAV_MAX) continue;
+    counts[col]++;
+    out.push(raw.col === col ? raw : { ...raw, col });
+  }
+  return out;
 }
 
 export function loadFavourites() {
@@ -27,9 +110,7 @@ export function loadFavourites() {
   try {
     const raw = lsGet(FAV_KEY, "[]");
     const arr = JSON.parse(raw.replace(/恒/g, "恆"));
-    favCache = Array.isArray(arr)
-      ? arr.filter((f) => f && typeof f.id === "string" && (f.kind === "stop" || f.kind === "route-stop")).slice(0, FAV_MAX)
-      : [];
+    favCache = Array.isArray(arr) ? enforcePerColCap(arr) : [];
   } catch {
     favCache = [];
   }
@@ -37,7 +118,7 @@ export function loadFavourites() {
 }
 
 export function saveFavourites(next) {
-  const trimmed = next.slice(0, FAV_MAX);
+  const trimmed = enforcePerColCap(Array.isArray(next) ? next : []);
   lsSet(FAV_KEY, JSON.stringify(trimmed));
   invalidateFavouritesCache();
   favCache = trimmed;
@@ -51,6 +132,31 @@ export function moveFavourite(index, delta) {
   favs.splice(target, 0, item);
   saveFavourites(favs);
   return favs;
+}
+
+export function moveFavouriteInCollection(col, colIdx, delta) {
+  const favs = [...loadFavourites()];
+  const indices = [];
+  favs.forEach((f, i) => { if (favColOf(f) === col) indices.push(i); });
+  const targetColIdx = colIdx + delta;
+  if (colIdx < 0 || colIdx >= indices.length || targetColIdx < 0 || targetColIdx >= indices.length) return favs;
+  const a = indices[colIdx], b = indices[targetColIdx];
+  [favs[a], favs[b]] = [favs[b], favs[a]];
+  saveFavourites(favs);
+  return favs;
+}
+
+export function setFavouriteCollection(origIdx, nextCol) {
+  if (!VALID_COLS.has(nextCol)) return { ok: false };
+  const favs = [...loadFavourites()];
+  const item = favs[origIdx];
+  if (!item) return { ok: false };
+  if (favColOf(item) === nextCol) return { ok: true };
+  const targetCount = favs.filter((f) => favColOf(f) === nextCol).length;
+  if (targetCount >= FAV_MAX) return { ok: false, full: true };
+  favs[origIdx] = { ...item, col: nextCol };
+  saveFavourites(favs);
+  return { ok: true };
 }
 
 export function favCoordinates(f) {
@@ -182,13 +288,18 @@ export function bindFavStars(root, onChanged) {
           if (onChanged) onChanged(fav, false, b);
           else updateStarButtonVisual(b, fav, false);
         });
-      } else if (favs.length >= FAV_MAX) {
-        const wrap = showFavModal(`<p class="bold" style="font-size:18px;margin:0">我的常用最多 ${FAV_MAX} 個</p><p class="dim small">已經有 ${FAV_MAX} 個常用，請先喺「搜尋」頁移除一個，再加入呢個。</p><button type="button" class="wide" id="favok">知道</button>`);
+        return;
+      }
+      const targetCol = state.favColManual && VALID_COLS.has(state.favCol) ? state.favCol : autoFavCollection();
+      const targetCount = favs.filter((f) => favColOf(f) === targetCol).length;
+      if (targetCount >= FAV_MAX) {
+        const wrap = showFavModal(`<p class="bold" style="font-size:18px;margin:0">「${esc(favColLabel(targetCol))}」常用已滿（${FAV_MAX}/${FAV_MAX}）</p><p class="dim small">每個時段分類最多可存 ${FAV_MAX} 個常用。可先喺首頁切換到其他分類（返工／放工／其他）或移除舊常用後再加入。</p><button type="button" class="wide" id="favok">知道</button>`);
         wrap.querySelector("#favok").addEventListener("click", () => wrap.remove());
       } else {
-        saveFavourites([...favs, fav]);
-        if (onChanged) onChanged(fav, true, b);
-        else updateStarButtonVisual(b, fav, true);
+        const nextFav = { ...fav, col: targetCol };
+        saveFavourites([...favs, nextFav]);
+        if (onChanged) onChanged(nextFav, true, b);
+        else updateStarButtonVisual(b, nextFav, true);
       }
     });
   });

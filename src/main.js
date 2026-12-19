@@ -14,10 +14,11 @@ function loadMod(key, loader) {
   if (lazyMods[key]) return Promise.resolve(lazyMods[key]);
   return loader().then((m) => { lazyMods[key] = m; return m; });
 }
-const loadRouteView = () => loadMod("route", () => import("./views/route.js"));
-const loadBoardView = () => loadMod("board", () => import("./views/board.js"));
-const loadPlanView = () => loadMod("plan", () => import("./views/plan.js"));
-const loadRemindView = () => loadMod("remind", () => import("./views/remind.js"));
+const MOD_VER = encodeURIComponent(APP_VERSION);
+const loadRouteView = () => loadMod("route", () => import(`./views/route.js?v=${MOD_VER}`));
+const loadBoardView = () => loadMod("board", () => import(`./views/board.js?v=${MOD_VER}`));
+const loadPlanView = () => loadMod("plan", () => import(`./views/plan.js?v=${MOD_VER}`));
+const loadRemindView = () => loadMod("remind", () => import(`./views/remind.js?v=${MOD_VER}`));
 const loadNoticesMod = () => loadMod("notices", () => import("./notices.js"));
 
 const $app = document.getElementById("app");

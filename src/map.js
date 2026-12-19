@@ -208,11 +208,37 @@ function drawMapSync(el, L, pts, lines, opts) {
   if (userLoc && opts.alwaysLoc) fitPts.push([userLoc.lat, userLoc.lng]);
   map.fitBounds(fitPts, { padding: [26, 26], maxZoom: 17 });
 
+  let busLayer = null;
+  const setBusMarkers = (buses) => {
+    if (disposed) return;
+    if (busLayer) {
+      try { map.removeLayer(busLayer); } catch { /* ignore */ }
+      busLayer = null;
+    }
+    const list = (buses || []).filter((b) => b && Number.isFinite(b.lat) && Number.isFinite(b.lng));
+    if (!list.length) return;
+    const markers = list.map((b) => {
+      const m = L.marker([b.lat, b.lng], {
+        zIndexOffset: 900,
+        icon: L.divIcon({
+          className: "",
+          html: `<div class="buspin${b.gps ? " gps" : ""}" title="${esc(b.title || "實時巴士")}">🚌</div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14],
+        }),
+      });
+      if (b.title) m.bindPopup(esc(b.title));
+      return m;
+    });
+    busLayer = L.layerGroup(markers).addTo(map);
+  };
+
   let unregisterCleanup = null;
   const dispose = () => {
     if (disposed) return;
     disposed = true;
     removeLoc();
+    if (busLayer) { try { map.removeLayer(busLayer); } catch { /* ignore */ } busLayer = null; }
     if (unregisterCleanup) { unregisterCleanup(); unregisterCleanup = null; }
     try { map.remove(); } catch { /* ignore */ }
   };
@@ -221,6 +247,7 @@ function drawMapSync(el, L, pts, lines, opts) {
   return {
     map,
     refit: () => { if (!disposed) map.fitBounds(fitPts, { padding: [26, 26], maxZoom: 17 }); },
+    setBusMarkers,
     dispose,
   };
 }
@@ -244,6 +271,7 @@ export function drawMap(divId, points, lines, opts = {}) {
   el.innerHTML = `<p class="dim small" style="padding:12px">載入地圖中…</p>`;
   let cancelled = false;
   let inner = null;
+  let pendingBuses = null;
   let unregisterProxy = null;
   const dispose = () => {
     if (cancelled) return;
@@ -260,9 +288,11 @@ export function drawMap(divId, points, lines, opts = {}) {
     }
     el.innerHTML = "";
     inner = drawMapSync(el, L, pts, lines, opts);
+    if (pendingBuses) inner.setBusMarkers(pendingBuses);
   });
   return {
     refit: () => inner?.refit(),
+    setBusMarkers: (buses) => { pendingBuses = buses; inner?.setBusMarkers(buses); },
     dispose,
   };
 }

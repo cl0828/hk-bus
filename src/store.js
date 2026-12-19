@@ -48,7 +48,8 @@ const RouteProto = {
     const parsed = raw
       ? raw.split(";").map((x) => {
           const p = x.split(",");
-          return { days: p[0], first: +p[1], last: +p[2] };
+          const exact = p[3] ? p[3].split("/").map(Number).filter(Number.isFinite) : null;
+          return exact?.length ? { days: p[0], first: +p[1], last: +p[2], exact } : { days: p[0], first: +p[1], last: +p[2] };
         })
       : [];
     const value = normalizeServices(parsed, this.bands);
