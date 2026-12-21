@@ -12,6 +12,7 @@ import {
 } from "../custom-planner.js";
 import { clearEtaCache } from "../eta.js";
 import { bindFareChips, fareChipRowHtml } from "../fares.js";
+import { showFavModal } from "../favourites.js";
 import { noticeHtml } from "../notices.js";
 import { defaultPlanTime } from "../planner.js";
 import { bindLiveSearch, bindRouteCards, keypadToggleBtnHtml, renderRouteKeypad, searchFieldHtml, searchRoutes } from "../search.js";
@@ -988,9 +989,21 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       e.stopPropagation();
       const idx = +b.dataset.delcombo;
       const list = loadSavedCustomCombos();
-      list.splice(idx, 1);
-      saveCustomCombos(list);
-      triggerRender();
+      const item = list[idx];
+      if (!item) return;
+      const wrap = showFavModal(
+        `<p class="bold" style="font-size:18px;margin:0">移除已儲存轉車組合？</p>`
+        + `<p class="dim small" style="line-height:1.5">${esc(item.label)}</p>`
+        + `<div class="row"><button type="button" class="cancel" id="combodelcancel">取消</button><button type="button" class="remove" id="combodelok">移除</button></div>`,
+      );
+      wrap.addEventListener("click", (ev) => { if (ev.target === wrap) wrap.remove(); });
+      wrap.querySelector("#combodelcancel").addEventListener("click", () => wrap.remove());
+      wrap.querySelector("#combodelok").addEventListener("click", () => {
+        const latest = loadSavedCustomCombos().filter((x, i) => (item.id ? x.id !== item.id : i !== idx));
+        saveCustomCombos(latest);
+        wrap.remove();
+        triggerRender();
+      });
     });
   });
 

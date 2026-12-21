@@ -309,7 +309,7 @@ export function matchQrStopCandidates(qrValues, loc = null) {
   return [...matchedGroups.values()].sort((a, b) => (a.distM ?? 1e9) - (b.distM ?? 1e9));
 }
 
-// ---- Fast Bus-Stop Sign ROI Detector (pure, <4 ms on 160px thumbnail) ----
+// ---- Fast Bus-Stop Sign ROI Detector (pure, <5 ms on 160px thumbnail) ----
 export function findSignRegionsFromRgba(rgba, width, height) {
   if (!rgba || width < 16 || height < 16) return [];
   const cell = 4;
@@ -317,6 +317,7 @@ export function findSignRegionsFromRgba(rgba, width, height) {
   const gh = Math.ceil(height / cell);
   const masks = {
     red: new Uint8Array(gw * gh),
+    redShadow: new Uint8Array(gw * gh),
     yellow: new Uint8Array(gw * gh),
     blue: new Uint8Array(gw * gh),
   };
@@ -326,28 +327,34 @@ export function findSignRegionsFromRgba(rgba, width, height) {
     for (let gx = 0; gx < gw; gx++) {
       const x0 = gx * cell;
       const x1 = Math.min(width, x0 + cell);
-      let rCnt = 0, yCnt = 0, bCnt = 0;
+      let rCnt = 0, rsCnt = 0, yCnt = 0, bCnt = 0;
       for (let y = y0; y < y1; y++) {
         let idx = (y * width + x0) * 4;
         for (let x = x0; x < x1; x++, idx += 4) {
           const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
-          if (r > 55 && r > b * 1.35 && r - b > 18 && (g > 90 ? (r > g * 1.55 && r - g > 30) : (r > g * 1.32 && r - g > 16))) rCnt++;
-          else if (r > 140 && g > 115 && b < 95 && r - b > 55 && g - b > 35) yCnt++;
+          // True KMB crimson/maroon has b >= g * 0.65 (excludes orange bus LEDs & warm brown/tan walls where g >> b)
+          const crimsonHue = b >= g * 0.65 && (g - b) <= 18;
+          const normalRed = crimsonHue && r > 55 && r > b * 1.22 && r - b > 14 && (g > 90 ? (r > g * 1.55 && r - g > 30) : (r > g * 1.32 && r - g > 15));
+          // Backlit/shadow KMB crimson under blue sky (skylight raises b close to r while g stays distinctly lower)
+          const shadowRed = crimsonHue && r >= 34 && r <= 95 && g <= 50 && r > g * 1.42 && r - g >= 12 && r >= b * 0.96 && b < r + 4;
+          if (normalRed) { rCnt++; rsCnt++; }
+          else if (shadowRed) rsCnt++;
+          else if (r > 165 && g > 135 && b < 85 && r - b > 75 && g - b > 50 && Math.abs(r - g) < 50) yCnt++;
           else if (b > 80 && b > r * 1.35 && b - r > 25 && b >= g * 1.02) bCnt++;
         }
       }
       const ci = gy * gw + gx;
       if (rCnt >= 3) masks.red[ci] = 1;
-      if (yCnt >= 3) masks.yellow[ci] = 1;
-      if (bCnt >= 3) masks.blue[ci] = 1;
+      if (rsCnt >= 3) masks.redShadow[ci] = 1;
+      if (yCnt >= 4) masks.yellow[ci] = 1;
+      if (bCnt >= 4) masks.blue[ci] = 1;
     }
   }
 
-  const rawBoxes = [];
   const qx = new Int16Array(gw * gh);
   const qy = new Int16Array(gw * gh);
-  for (const kind of ["red", "yellow", "blue"]) {
-    const mask = masks[kind];
+  const scanMask = (mask, kind) => {
+    const out = [];
     const vis = new Uint8Array(gw * gh);
     for (let gy = 0; gy < gh; gy++) {
       for (let gx = 0; gx < gw; gx++) {
@@ -379,18 +386,41 @@ export function findSignRegionsFromRgba(rgba, width, height) {
             }
           }
         }
-        if (cells < 4) continue;
+        if (cells < 5) continue;
         const px0 = minX * cell, py0 = minY * cell;
-        const px1 = Math.min(width, (maxX + 1) * cell), py1 = Math.min(height, (maxY + 1) * cell);
+        const px1 = Math.min(width, (maxX + 1) * cell);
+        let py1 = Math.min(height, (maxY + 1) * cell);
         const w = (px1 - px0) / width;
-        const h = (py1 - py0) / height;
+        let h = (py1 - py0) / height;
+        // If a KMB sign head connects vertically to a red pole/bus below it, isolate the top circular sign head
+        if (kind === "red" && h > w * 1.45 && py0 / height < 0.35 && w >= 0.16) {
+          py1 = Math.min(py1, Math.round(py0 + (px1 - px0) * 1.15));
+          h = (py1 - py0) / height;
+        }
         const area = w * h;
-        if (w < 0.07 || h < 0.05 || area < 0.005 || area > 0.36) continue;
+        if (w < 0.09 || h < 0.06 || area < 0.008 || area > 0.42) continue;
         const cxFrac = (px0 + px1) / (2 * width);
         const cyFrac = (py0 + py1) / (2 * height);
-        if (cyFrac > 0.82) continue;
+        if (cyFrac > 0.80) continue;
 
-        let whitePx = 0, darkPx = 0, boxPx = 0;
+        let sumLum = 0, boxPx = 0, redLumSum = 0, redLumCnt = 0;
+        for (let y = py0; y < py1; y++) {
+          let idx = (y * width + px0) * 4;
+          for (let x = px0; x < px1; x++, idx += 4) {
+            const r = rgba[idx], g = rgba[idx + 1], b = rgba[idx + 2];
+            const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            sumLum += lum;
+            boxPx++;
+            if (b >= g * 0.65 && r > g * 1.3 && r - g >= 11 && r >= b * 0.96) {
+              redLumSum += lum;
+              redLumCnt++;
+            }
+          }
+        }
+        const avgRedLum = redLumCnt ? redLumSum / redLumCnt : (boxPx ? sumLum / boxPx : 60);
+        // Adaptive white-panel threshold so backlit shadowed white route panels (lum ~65-85) still score strongly
+        const relWhiteThresh = Math.min(88, Math.max(54, avgRedLum + 18));
+        let whitePx = 0, relBrightNeutralPx = 0, darkPx = 0;
         for (let y = py0; y < py1; y++) {
           let idx = (y * width + px0) * 4;
           for (let x = px0; x < px1; x++, idx += 4) {
@@ -398,25 +428,25 @@ export function findSignRegionsFromRgba(rgba, width, height) {
             const lum = 0.299 * r + 0.587 * g + 0.114 * b;
             const sat = Math.max(r, g, b) - Math.min(r, g, b);
             if (lum > 88 && sat < 72) whitePx++;
-            if (lum < 75) darkPx++;
-            boxPx++;
+            if (lum >= relWhiteThresh && sat < 45) relBrightNeutralPx++;
+            if (lum < Math.min(75, avgRedLum + 15)) darkPx++;
           }
         }
-        const whiteRatio = boxPx ? whitePx / boxPx : 0;
+        const whiteRatio = boxPx ? Math.max(whitePx, relBrightNeutralPx) / boxPx : 0;
         const darkRatio = boxPx ? darkPx / boxPx : 0;
         const aspect = w / Math.max(h, 0.001);
         let score = 0;
         if (kind === "red") {
-          score += whiteRatio >= 0.12 && darkRatio >= 0.03 ? 45 : whiteRatio >= 0.08 ? 22 : 6;
+          score += whiteRatio >= 0.12 && darkRatio >= 0.03 ? 48 : whiteRatio >= 0.08 ? 24 : 6;
         } else if (kind === "yellow") {
           score += darkRatio >= 0.05 ? 32 : 10;
         } else {
           score += whiteRatio >= 0.08 ? 34 : 10;
         }
         score += cyFrac < 0.52 ? 28 : cyFrac < 0.68 ? 10 : -15;
-        score += Math.max(0, 18 - Math.abs(cxFrac - 0.5) * 45);
+        score += Math.max(0, 22 - Math.abs(cxFrac - 0.5) * 55);
         score += aspect >= 0.55 && aspect <= 2.3 ? 22 : aspect < 0.45 ? -10 : -8;
-        if (score < 32) continue;
+        if (score < 36) continue;
 
         const padX = Math.max(0.025, w * 0.14);
         const padY = Math.max(0.025, h * 0.14);
@@ -424,10 +454,18 @@ export function findSignRegionsFromRgba(rgba, width, height) {
         const y = Math.max(0, py0 / height - padY);
         const x2 = Math.min(1, px1 / width + padX);
         const y2 = Math.min(1, py1 / height + padY);
-        rawBoxes.push({ x, y, w: x2 - x, h: y2 - y, kind, score });
+        out.push({ x, y, w: x2 - x, h: y2 - y, kind, score });
       }
     }
+    return out;
+  };
+
+  // Run normal crimson pass first; fall back to shadow/backlit crimson pass when no well-lit red sign head is found
+  let redBoxes = scanMask(masks.red, "red");
+  if (!redBoxes.some((b) => b.score >= 85)) {
+    redBoxes = redBoxes.concat(scanMask(masks.redShadow, "red"));
   }
+  const rawBoxes = [...redBoxes, ...scanMask(masks.yellow, "yellow"), ...scanMask(masks.blue, "blue")];
   rawBoxes.sort((a, b) => b.score - a.score);
   const picked = [];
   for (const b of rawBoxes) {

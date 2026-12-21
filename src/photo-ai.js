@@ -10,7 +10,6 @@ export const OPENROUTER_FREE_MODELS = [
   "google/gemma-4-26b-a4b-it:free",
   "google/gemma-4-31b-it:free",
   "nvidia/nemotron-3.5-super-vl:free",
-  "openrouter/free",
 ];
 export const OPENROUTER_FREE_MODEL = OPENROUTER_FREE_MODELS[0];
 
@@ -19,7 +18,7 @@ const SIGN_PROMPT = [
   "Focus ONLY on the bus stop sign head, pole code plate, or stop timetable board.",
   "Ignore text on passing vehicles, license plates, road markings, shops, and buildings.",
   "Return ONLY valid JSON (no markdown, no explanation) with this exact shape:",
-  '{"isBusStopSign":true,"operator":"KMB|LWB|CTB|NLB|null","stopNameTc":"Traditional Chinese stop name or empty","stopNameEn":"English stop name or empty","poleCode":"e.g. MA133 or empty","routes":["43X","287D"]}',
+  '{"isBusStopSign":true,"operator":"KMB|LWB|CTB|NLB|MTRB|null","stopNameTc":"Traditional Chinese stop name or empty","stopNameEn":"English stop name or empty","poleCode":"e.g. MA133 or empty","routes":["43X","287D"]}',
   "Rules: list every route number visible on the bus stop sign in uppercase; leave unknown fields empty; never invent routes or stop names not clearly visible.",
 ].join(" ");
 
@@ -82,7 +81,7 @@ export function parseAiSignResponse(rawText) {
   }
   if (!obj || typeof obj !== "object") return null;
   const opRaw = String(obj.operator || "").trim().toUpperCase();
-  const operator = /^(KMB|LWB|CTB|NLB)$/.test(opRaw) ? opRaw : null;
+  const operator = /^(KMB|LWB|CTB|NLB|MTRB)$/.test(opRaw) ? opRaw : null;
   const stopNameTc = String(obj.stopNameTc || "").trim().slice(0, 40);
   const stopNameEn = String(obj.stopNameEn || "").trim().slice(0, 80);
   const poleRaw = String(obj.poleCode || "").trim().toUpperCase().replace(/\s+/g, "");
@@ -147,7 +146,7 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
       },
       body: JSON.stringify({
         model: OPENROUTER_FREE_MODEL,
-        models: OPENROUTER_FREE_MODELS,
+        models: OPENROUTER_FREE_MODELS.slice(0, 3),
         temperature: 0,
         max_tokens: 1024,
         reasoning: { effort: "none" },
