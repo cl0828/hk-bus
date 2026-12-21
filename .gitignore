@@ -2,3 +2,4 @@
 node_modules/
 *.cpuprofile
 tests/
+study_docs/

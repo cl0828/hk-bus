@@ -1,5 +1,5 @@
 import { APP_VERSION, FAV_MAX } from "../constants.js";
-import { liveEtasAtStop } from "../eta.js";
+import { clearEtaCache, liveEtasAtStop } from "../eta.js";
 import {
   autoFavCollection,
   bindFavStars,
@@ -39,7 +39,7 @@ import {
 } from "../search.js";
 export { validKeypadChars };
 import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
-import { goBack, navigate, openBoard, openRoute, registerCleanup, state } from "../state.js";
+import { goBack, navigate, openBoard, openRoute, registerCleanup, setRefreshTimer, state } from "../state.js";
 import { groupRoutesText, nearestGroups, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, freshEtas, mapLimit } from "../utils.js";
 import { bindSignalDismiss, fetchTrafficNews, getWeatherHtml } from "../weather.js";
@@ -165,7 +165,7 @@ function favouritesHtml() {
       ${colFavsCount > 1 ? `<button type="button" id="favsortdist" class="btn2 small${state.favSortByDist && !state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${Boolean(state.favSortByDist && !state.favReorderMode)}">📍 最近優先</button>` : ""}
       <button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button>
     </span>`;
-  const header = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${esc(favColLabel(activeCol))} ${colFavsCount}/${FAV_MAX}）</span></h2>${controls}</div>${colTabs}${renameBar}${distNote}`;
+  const header = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${esc(favColLabel(activeCol))} ${colFavsCount}/${FAV_MAX}）</span></h2>${controls}</div>${colTabs}${renameBar}${distNote}${entries.length ? `<div class="dim" id="favlivestatus" style="font-size:12px;margin:0 0 6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>載入即時班次中…</span></div>` : ""}`;
 
   if (!entries.length) {
     return header + `<p class="dim small" style="margin:6px 0">「${esc(favColLabel(activeCol))}」暫未有常用。可在此分頁直接加入車站／路線，或喺其他分頁撳「編輯」移動項目到此。</p>`;
@@ -278,17 +278,39 @@ async function loadFavouriteAlerts() {
   } catch { /* non-fatal */ }
 }
 
-async function loadFavouriteLive(activeCol) {
+let favLiveGen = 0;
+let lastFavRefreshMs = 0;
+
+function updateFavLiveStatus(activeCol, refreshing = false) {
+  const statusEl = document.getElementById("favlivestatus");
+  if (!statusEl) return;
+  if (refreshing) {
+    statusEl.innerHTML = `<span>更新即時班次中…</span>`;
+    return;
+  }
+  const stamp = clockOf(new Date());
+  statusEl.innerHTML = `<span>即時班次已更新（${stamp}）</span><button type="button" id="favrefreshbtn" class="accent bold" style="min-height:24px;padding:0 4px;font-size:12px" aria-label="重新整理常用車站即時班次">↻ 重新整理</button><span>· 每 30 秒自動更新</span>`;
+  statusEl.querySelector("#favrefreshbtn")?.addEventListener("click", () => {
+    clearEtaCache();
+    loadFavouriteLive(activeCol, { silent: false, force: true });
+  });
+}
+
+async function loadFavouriteLive(activeCol, { silent = false, force = false } = {}) {
+  const gen = ++favLiveGen;
   const entries = favOrderedEntries(activeCol);
+  if (!entries.length) return;
+  if (!silent || force) updateFavLiveStatus(activeCol, true);
   await mapLimit(entries, 5, async ({ fav: f }, i) => {
     const zone = document.getElementById(`favlive-${i}`);
-    if (!zone) return;
+    if (!zone || gen !== favLiveGen) return;
     try {
       if (f.kind === "route-stop") {
         const target = resolveFavRouteStop(f);
         const r = target ? store.ROUTES[target.routeIdx] : null;
         if (!r) { zone.textContent = "搵唔到呢條路線，請移除再加入。"; return; }
         const res = await liveEtasAtStop(r, store.STOPS[r.stopIdxs[target.seq - 1]]);
+        if (gen !== favLiveGen || !document.getElementById(`favlive-${i}`)) return;
         const etas = freshEtas(res.etas, Date.now()).slice(0, 3);
         if (!etas.length) { zone.innerHTML = `${esc(res.remarks[0] || serviceLabel(r) || "暫無班次資料")} · 點按查看`; return; }
         const favFlags = annotateFirstLast(r, target.seq, etas);
@@ -303,6 +325,7 @@ async function loadFavouriteLive(activeCol) {
           .map(([routeIdx, info]) => ({ r: store.ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }))
           .filter((e) => !(e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length));
         const results = await mapLimit(stopEntries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]) }));
+        if (gen !== favLiveGen || !document.getElementById(`favlive-${i}`)) return;
         const nowMs = Date.now();
         const upcoming = results
           .flatMap((x) => {
@@ -320,9 +343,26 @@ async function loadFavouriteLive(activeCol) {
         ).join("");
       }
     } catch {
-      zone.textContent = "未能載入班次 · 點按查看";
+      if (!silent) zone.textContent = "未能載入班次 · 點按查看";
     }
   });
+  if (gen === favLiveGen && state.tab === "search" && state.view.name === "home") {
+    lastFavRefreshMs = Date.now();
+    updateFavLiveStatus(activeCol, false);
+  }
+}
+
+function scheduleFavAutoRefresh(activeCol) {
+  const entries = favOrderedEntries(activeCol);
+  if (!entries.length) {
+    if (state.refreshTimer) { clearInterval(state.refreshTimer); state.refreshTimer = null; }
+    return;
+  }
+  setRefreshTimer(() => {
+    if (state.tab !== "search" || state.view.name !== "home" || state.routeQuery.trim() || document.hidden) return;
+    const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
+    loadFavouriteLive(curCol, { silent: true });
+  }, 30000);
 }
 
 function renderFavZone() {
@@ -420,6 +460,7 @@ function renderFavZone() {
     });
   });
   loadFavouriteLive(activeCol);
+  scheduleFavAutoRefresh(activeCol);
   loadFavouriteAlerts();
 }
 
@@ -524,6 +565,22 @@ export function renderSearch($app) {
   renderFavZone();
   updateNearbyZone();
 
+  // Refresh Home favourites immediately when returning from background/another app after >=10s
+  const onHomeResume = () => {
+    if (document.hidden || state.tab !== "search" || state.view.name !== "home" || state.routeQuery.trim()) return;
+    if (Date.now() - lastFavRefreshMs < 10000) return;
+    const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
+    if (!favOrderedEntries(curCol).length) return;
+    clearEtaCache();
+    loadFavouriteLive(curCol, { silent: true });
+  };
+  document.addEventListener("visibilitychange", onHomeResume);
+  window.addEventListener("focus", onHomeResume);
+  registerCleanup(() => {
+    document.removeEventListener("visibilitychange", onHomeResume);
+    window.removeEventListener("focus", onHomeResume);
+  });
+
   let removeNearbyLoc = null;
   const attachNearbyLoc = () => {
     if (removeNearbyLoc) return;
@@ -587,6 +644,10 @@ export function renderSearch($app) {
     const hasQ = Boolean(value.trim());
     const favzone = document.getElementById("favzone");
     if (favzone) favzone.style.display = hasQ ? "none" : "";
+    if (!hasQ && Date.now() - lastFavRefreshMs >= 15000) {
+      const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
+      if (favOrderedEntries(curCol).length) loadFavouriteLive(curCol, { silent: true });
+    }
     const intro = document.getElementById("searchintro");
     if (intro) intro.style.display = hasQ ? "none" : "";
     if (hasQ && state.nearbyOpen) {
