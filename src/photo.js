@@ -709,23 +709,23 @@ function buildSignPasses(bmp, rois, manualCrop = null) {
   const addSplitZoneFor = (roi, isManual = false) => {
     const isRed = roi.kind === "red";
     const isBlue = roi.kind === "blue";
-    // Pass A: Full focused sign head (black-on-white route list panel & pole code)
+    // Pass A: Smooth contrast-stretched grayscale (no global Otsu binarization / harsh sharpen — preserves both dark-on-white & colored route tiles)
     passes.push({
       label: isManual ? "放大辨識框內路線編號中…" : "放大辨識站牌路線編號中…",
-      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 940, maxUpscale: 3.5, binarize: !isBlue, invert: isBlue, sharpen: true }),
+      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 960, maxUpscale: 3.5, binarize: false, invert: isBlue, sharpen: false }),
       lang: "eng", routesOnly: false, psm: "6", isRoi: true,
     });
     // Pass B: Split-zone inverted bottom strip (white-on-red / white-on-dark stop name like HANG TAI ROAD / TAK SUN)
     const nameStrip = clampCrop({ x: roi.x, y: roi.y + roi.h * 0.56, w: roi.w, h: roi.h * 0.44 });
     passes.push({
       label: "反色加強辨識站名及彩色路線牌中…",
-      make: () => photoVariantCanvas(bmp, { crop: isRed || isManual ? nameStrip : roi, maxPx: 900, maxUpscale: 3.5, invert: roi.kind !== "yellow", sharpen: true }),
+      make: () => photoVariantCanvas(bmp, { crop: isRed || isManual ? nameStrip : roi, maxPx: 900, maxUpscale: 3.5, invert: roi.kind !== "yellow", sharpen: false }),
       lang: "eng", routesOnly: false, psm: "6", isRoi: true,
     });
-    // Pass C: Full focused sign contrast-stretched (non-binarized) for colored plates (681P red, A41P orange, NA40 black)
+    // Pass C: Focused sign sparse-text binarized fallback for low-contrast signs
     passes.push({
       label: "補充辨識彩色路線編號中…",
-      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 940, maxUpscale: 3.5, invert: isBlue, sharpen: true }),
+      make: () => photoVariantCanvas(bmp, { crop: roi, maxPx: 940, maxUpscale: 3.5, binarize: !isBlue, invert: isBlue, sharpen: false }),
       lang: "eng", routesOnly: false, psm: "11", isRoi: true,
     });
   };
@@ -734,7 +734,7 @@ function buildSignPasses(bmp, rois, manualCrop = null) {
     addSplitZoneFor(manualCrop, true);
     passes.push({
       label: "進階辨識框內中文站名中…（首次需載入中文資料）",
-      make: () => photoVariantCanvas(bmp, { crop: manualCrop, maxPx: 1024, maxUpscale: 3.5, invert: true, sharpen: true }),
+      make: () => photoVariantCanvas(bmp, { crop: manualCrop, maxPx: 1024, maxUpscale: 3.5, invert: true, sharpen: false }),
       lang: "chi", routesOnly: false, psm: "6", isRoi: true,
     });
     return passes;
@@ -745,15 +745,20 @@ function buildSignPasses(bmp, rois, manualCrop = null) {
     const r1 = rois[1];
     passes.push({
       label: "辨識第二個站牌區域中…",
-      make: () => photoVariantCanvas(bmp, { crop: r1, maxPx: 920, maxUpscale: 3.5, binarize: r1.kind !== "blue", invert: r1.kind === "blue", sharpen: true }),
+      make: () => photoVariantCanvas(bmp, { crop: r1, maxPx: 920, maxUpscale: 3.5, binarize: false, invert: r1.kind === "blue", sharpen: false }),
       lang: "eng", routesOnly: false, psm: "6", isRoi: true,
     });
   }
   const upperCrop = { x: 0.06, y: 0.02, w: 0.88, h: 0.58 };
   const centre = { x: 0.08, y: 0.02, w: 0.84, h: 0.72 };
+  // Skip noisy full-background upperCrop when a strong sign head ROI (score >= 85) was already isolated
+  if (!rois[0] || rois[0].score < 85) {
+    passes.push(
+      { label: "快速辨識上半部站牌中…", make: () => photoVariantCanvas(bmp, { crop: upperCrop, maxPx: 1280, sharpen: false }), lang: "eng", routesOnly: false, psm: "11", isRoi: false },
+    );
+  }
   passes.push(
-    { label: "快速辨識上半部站牌中…", make: () => photoVariantCanvas(bmp, { crop: upperCrop, maxPx: 1280, sharpen: true }), lang: "eng", routesOnly: false, psm: "11", isRoi: false },
-    { label: "進階辨識中文站名中…（首次需載入中文資料）", make: () => photoVariantCanvas(bmp, { crop: rois[0] || centre, maxPx: 1024, maxUpscale: rois[0] ? 3 : 2, invert: rois[0]?.kind === "red", sharpen: true }), lang: "chi", routesOnly: false, psm: rois[0] ? "6" : "11", isRoi: Boolean(rois[0]) },
+    { label: "進階辨識中文站名中…（首次需載入中文資料）", make: () => photoVariantCanvas(bmp, { crop: rois[0] || centre, maxPx: 1024, maxUpscale: rois[0] ? 3 : 2, invert: rois[0]?.kind === "red", sharpen: false }), lang: "chi", routesOnly: false, psm: rois[0] ? "6" : "11", isRoi: Boolean(rois[0]) },
   );
   return passes;
 }
@@ -940,6 +945,8 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
         aiFallbackNote = "OpenRouter 隱私設定未開啟免費模型權限（請到 openrouter.ai/settings/privacy 開啟 Allow free endpoints that train on request data），已改用本機辨識";
       } else if (aiRes.code === "rate_limited") {
         aiFallbackNote = "OpenRouter 免費額度繁忙（HTTP 429），已改用本機辨識";
+      } else if (aiRes.code === "http_502" || aiRes.code === "http_503" || aiRes.code === "http_504") {
+        aiFallbackNote = `OpenRouter 免費伺服器暫時繁忙（${aiRes.code}），請稍後再試；已改用本機辨識`;
       } else if (aiRes.code === "timeout") {
         aiFallbackNote = "AI 回應逾時，已改用本機辨識";
       } else if (aiRes.code === "bad_parse") {

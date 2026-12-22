@@ -8,10 +8,14 @@ export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions
 export const OPENROUTER_AUTH_URL = "https://openrouter.ai/api/v1/auth/key";
 export const OPENROUTER_FREE_MODELS = [
   "google/gemma-4-26b-a4b-it:free",
-  "google/gemma-4-31b-it:free",
   "nvidia/nemotron-3.5-super-vl:free",
+  "openrouter/free",
 ];
 export const OPENROUTER_FREE_MODEL = OPENROUTER_FREE_MODELS[0];
+export const OPENROUTER_RETRY_MODELS = [
+  "openrouter/free",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+];
 
 const SIGN_PROMPT = [
   "You are reading a Hong Kong bus stop sign photo.",
@@ -129,10 +133,9 @@ export async function testOpenRouterKey(apiKey) {
   }
 }
 
-export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 20000, apiKey = null } = {}) {
-  const key = String(apiKey ?? getAiApiKey()).trim();
-  if (!key) return { ok: false, code: "no_key", detail: "", parsed: null };
-  const dataUrl = encodePhotoForAi(bmp, crop, 960);
+const RETRYABLE_AI_CODES = new Set(["http_502", "http_503", "http_504", "http_400", "rate_limited", "bad_parse", "timeout"]);
+
+async function callOpenRouterOnce({ key, payload, timeoutMs }) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -144,22 +147,7 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
         "HTTP-Referer": "https://cl0828.github.io/hk-bus/",
         "X-Title": "hk-bus",
       },
-      body: JSON.stringify({
-        model: OPENROUTER_FREE_MODEL,
-        models: OPENROUTER_FREE_MODELS.slice(0, 3),
-        temperature: 0,
-        max_tokens: 1024,
-        reasoning: { effort: "none" },
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: SIGN_PROMPT },
-              { type: "image_url", image_url: { url: dataUrl } },
-            ],
-          },
-        ],
-      }),
+      body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
     const rawBody = await res.text().catch(() => "");
@@ -180,10 +168,57 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
       : String(content || "");
     const parsed = parseAiSignResponse(contentStr) || parseAiSignResponse(msg?.reasoning || "");
     if (!parsed) return { ok: false, code: "bad_parse", detail: contentStr.slice(0, 80), parsed: null };
-    return { ok: true, code: "ok", detail: "", parsed, model: json?.model || OPENROUTER_FREE_MODEL };
+    return { ok: true, code: "ok", detail: "", parsed, model: json?.model || payload.model };
   } catch (e) {
     return { ok: false, code: e?.name === "AbortError" ? "timeout" : "network", detail: String(e?.message || ""), parsed: null };
   } finally {
     clearTimeout(timer);
   }
+}
+
+export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 12000, apiKey = null } = {}) {
+  const key = String(apiKey ?? getAiApiKey()).trim();
+  if (!key) return { ok: false, code: "no_key", detail: "", parsed: null };
+  const primaryUrl = encodePhotoForAi(bmp, crop, 1080);
+  const makeMessages = (imgUrl) => ([
+    {
+      role: "user",
+      content: [
+        { type: "text", text: SIGN_PROMPT },
+        { type: "image_url", image_url: { url: imgUrl } },
+      ],
+    },
+  ]);
+
+  // Attempt 1: 3-provider fallback list (no `reasoning` override — avoids upstream 503 parameter rejections)
+  let lastRes = await callOpenRouterOnce({
+    key,
+    timeoutMs,
+    payload: {
+      model: OPENROUTER_FREE_MODEL,
+      models: OPENROUTER_FREE_MODELS.slice(0, 3),
+      temperature: 0,
+      max_tokens: 1536,
+      messages: makeMessages(primaryUrl),
+    },
+  });
+  if (lastRes.ok || !RETRYABLE_AI_CODES.has(lastRes.code)) return lastRes;
+
+  // Attempts 2-3: transient provider 503/429/timeout failover to single-model endpoints with compact 800px JPEG
+  const retryUrl = encodePhotoForAi(bmp, crop, 800);
+  for (const fallbackModel of OPENROUTER_RETRY_MODELS) {
+    await new Promise((r) => setTimeout(r, 350));
+    lastRes = await callOpenRouterOnce({
+      key,
+      timeoutMs: Math.min(timeoutMs, 10000),
+      payload: {
+        model: fallbackModel,
+        temperature: 0,
+        max_tokens: 1536,
+        messages: makeMessages(retryUrl),
+      },
+    });
+    if (lastRes.ok || !RETRYABLE_AI_CODES.has(lastRes.code)) return lastRes;
+  }
+  return lastRes;
 }
