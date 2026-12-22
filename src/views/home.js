@@ -1,5 +1,5 @@
 import { APP_VERSION, FAV_MAX } from "../constants.js";
-import { clearEtaCache, liveEtasAtStop } from "../eta.js";
+import { clearEtaCache, fetchTramNotices, liveEtasAtStop } from "../eta.js";
 import {
   autoFavCollection,
   bindFavStars,
@@ -39,9 +39,9 @@ import {
 } from "../search.js";
 export { validKeypadChars };
 import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
-import { goBack, navigate, openBoard, openRoute, registerCleanup, setRefreshTimer, state } from "../state.js";
-import { groupRoutesText, nearestGroups, store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, freshEtas, mapLimit } from "../utils.js";
+import { goBack, navigate, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
+import { groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
+import { clockOf, coChips, countdownText, esc, flat, freshEtas, mapLimit } from "../utils.js";
 import { bindSignalDismiss, fetchTrafficNews, getWeatherHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
@@ -143,8 +143,8 @@ function favouritesHtml() {
 
   if (!allFavs.length) {
     state.favSortByDist = false;
-    const emptyHeader = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（每分類最多 ${FAV_MAX} 個）</span></h2><button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button></div>${colTabs}${renameBar}`;
-    return emptyHeader + `<p class="dim small">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或某條路線喺某個站（每個時段分類最多 ${FAV_MAX} 個），系統會按時段自動切換並一眼睇下 3 班車。</p>`;
+    const emptyHeader = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（每分類最多 ${FAV_MAX} 個）</span></h2><button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button></div>${colTabs}${renameBar}`;
+    return emptyHeader + `<div class="card"><p class="dim small" style="margin:0 0 10px">未有常用。喺車站班次表或路線沿途車站撳 ☆，加入車站或路線（每個時段分類最多 ${FAV_MAX} 個），系統會按時段自動切換並一眼睇下 3 班車。</p><button type="button" class="btn2 accent" id="favgobus">去「🚌 巴士」搜尋加入 →</button></div>`;
   }
 
   if (colFavsCount <= 1 && !state.favReorderMode) {
@@ -165,7 +165,7 @@ function favouritesHtml() {
       ${colFavsCount > 1 ? `<button type="button" id="favsortdist" class="btn2 small${state.favSortByDist && !state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${Boolean(state.favSortByDist && !state.favReorderMode)}">📍 最近優先</button>` : ""}
       <button type="button" id="favreorderbtn" class="btn2 small${state.favReorderMode ? " on" : ""}" style="min-height:32px;padding:4px 10px" aria-pressed="${state.favReorderMode}">${state.favReorderMode ? "完成" : "編輯"}</button>
     </span>`;
-  const header = `<div id="favalerts"></div><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${esc(favColLabel(activeCol))} ${colFavsCount}/${FAV_MAX}）</span></h2>${controls}</div>${colTabs}${renameBar}${distNote}${entries.length ? `<div class="dim" id="favlivestatus" style="font-size:12px;margin:0 0 6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>載入即時班次中…</span></div>` : ""}`;
+  const header = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 4px"><h2 style="font-size:16px;margin:0">★ 我的常用 <span class="dim small">（${esc(favColLabel(activeCol))} ${colFavsCount}/${FAV_MAX}）</span></h2>${controls}</div>${colTabs}${renameBar}${distNote}${entries.length ? `<div class="dim" id="favlivestatus" style="font-size:12px;margin:0 0 6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>載入即時班次中…</span></div>` : ""}`;
 
   if (!entries.length) {
     return header + `<p class="dim small" style="margin:6px 0">「${esc(favColLabel(activeCol))}」暫未有常用。可在此分頁直接加入車站／路線，或喺其他分頁撳「編輯」移動項目到此。</p>`;
@@ -262,6 +262,21 @@ async function loadFavouriteAlerts() {
       }
     }
 
+    // 3. Check live HK Tramways service notices when any favourite involves TRAM
+    const hasTramFav = [...favRouteMap.values()].some((r) => r.co === "TRAM");
+    if (hasTramFav) {
+      const tramNotices = await fetchTramNotices().catch(() => []);
+      const firstTram = [...favRouteMap.values()].find((r) => r.co === "TRAM");
+      for (const tn of tramNotices || []) {
+        const title = String(tn?.t_chinese_title || tn?.t_chinese_content || tn?.english_title || "").trim();
+        if (!title) continue;
+        const k = `tram|${title.slice(0, 40)}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        alerts.push({ routeIdx: firstTram.idx, badge: "電車", title: title.slice(0, 90), kind: "電車通告" });
+      }
+    }
+
     if (!alerts.length) {
       liveZone.innerHTML = "";
       return;
@@ -352,6 +367,11 @@ async function loadFavouriteLive(activeCol, { silent = false, force = false } = 
   }
 }
 
+function resolveSearchSubMode() {
+  if (state.searchSubMode) return state.searchSubMode;
+  return loadFavourites().length > 0 ? "fav" : "bus";
+}
+
 function scheduleFavAutoRefresh(activeCol) {
   const entries = favOrderedEntries(activeCol);
   if (!entries.length) {
@@ -359,7 +379,7 @@ function scheduleFavAutoRefresh(activeCol) {
     return;
   }
   setRefreshTimer(() => {
-    if (state.tab !== "search" || state.view.name !== "home" || state.routeQuery.trim() || document.hidden) return;
+    if (state.tab !== "search" || state.view.name !== "home" || resolveSearchSubMode() !== "fav" || document.hidden) return;
     const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
     loadFavouriteLive(curCol, { silent: true });
   }, 30000);
@@ -371,6 +391,11 @@ function renderFavZone() {
   favzone.innerHTML = favouritesHtml();
   const favs = loadFavourites();
   const activeCol = state.favCol || resolveActiveFavCollection(favs);
+
+  favzone.querySelector("#favgobus")?.addEventListener("click", () => {
+    state.searchSubMode = "bus";
+    triggerRender({ scrollTop: true });
+  });
 
   favzone.querySelectorAll("[data-favcoltab]").forEach((b) => {
     b.addEventListener("click", () => {
@@ -471,7 +496,7 @@ function nearbyBodyHtml() {
   if (locStatus === "denied") return `<p class="dim" role="status">未有開啟定位，未能顯示附近車站。請喺瀏覽器／電話設定允許定位後再試；你亦可以用上面搜尋框打站名或地點。</p>`;
   if (locStatus === "unavailable" || !userLoc) return `<p class="dim" role="status">此裝置未能提供定位，未能顯示附近車站；你可以用上面搜尋框打站名或地點。</p>`;
   const near = nearestGroups(userLoc.lat, userLoc.lng, 800, 15);
-  if (!near.length) return `<p class="dim" role="status">800 米內搵唔到巴士站（可能唔喺香港）。</p>`;
+  if (!near.length) return `<p class="dim" role="status">800 米內搵唔到車站（可能唔喺香港）。</p>`;
   return `<p class="dim small">你附近 800 米內嘅車站，按距離排序；位置只喺你部手機用。</p>`
     + near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("");
 }
@@ -485,7 +510,7 @@ function updateNearbyZone() {
   const zone = document.getElementById("nearbyzone");
   if (!zone) return;
   zone.innerHTML = nearbyHtml();
-  bindGroupCards(zone, "返回搜尋", () => { updateNearbyZone(); renderFavZone(); });
+  bindGroupCards(zone, "返回搜尋", () => { updateNearbyZone(); renderFavZone(); loadFavouriteAlerts(); });
 }
 
 function routeResultsHtml(q) {
@@ -516,7 +541,7 @@ function routeResultsHtml(q) {
     if (place) {
       resultsHtml += `<div class="card"><button class="tapblock" data-place="${esc(place.id)}" aria-label="查看 ${esc(place.nameTc)} 附近車站及地圖">
         <span class="bold">📍 ${esc(place.nameTc)}${placeHasDistinctEn(place) ? ` · ${esc(place.nameEn)}` : ""}</span>
-        <span class="dim small" style="display:block">附近 ${near.length} 個巴士站${near.length ? `，最近 ${Math.round(near[0].dist)} 米（步行約 ${Math.max(1, Math.round(near[0].dist / 80))} 分鐘）` : ""} · 查看地圖及車站 →</span>
+        <span class="dim small" style="display:block">附近 ${near.length} 個車站${near.length ? `，最近 ${Math.round(near[0].dist)} 米（步行約 ${Math.max(1, Math.round(near[0].dist / 80))} 分鐘）` : ""} · 查看地圖及車站 →</span>
       </button></div>`
         + near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">約 ${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("");
     }
@@ -542,63 +567,292 @@ function updateRouteResults() {
     b.addEventListener("click", () => navigate({ name: "place", placeId: b.dataset.place })),
   );
   bindRouteCards(zone, "返回");
-  bindGroupCards(zone, "返回", () => { updateRouteResults(); renderFavZone(); });
+  bindGroupCards(zone, "返回", () => { updateRouteResults(); renderFavZone(); loadFavouriteAlerts(); });
 }
 
-export function renderSearch($app) {
-  $app.innerHTML = `
-    <h1>香港巴士路線及到站時間</h1>
-    <p class="sub">涵蓋九巴、龍運、城巴、嶼巴及港鐵巴士 · 即時班次來自運輸署及營辦商公開數據，開啟頁面後直接向官方數據源查詢。</p>
+function searchSubModeToggleHtml(mode) {
+  return `<div class="seg seg3" role="group" aria-label="搜尋模式" style="margin:8px 0 10px">
+    <button type="button" data-searchmode="fav" class="${mode === "fav" ? "on" : ""}" aria-pressed="${mode === "fav"}">★ 常用</button>
+    <button type="button" data-searchmode="bus" class="${mode === "bus" ? "on" : ""}" aria-pressed="${mode === "bus"}">🚌 巴士</button>
+    <button type="button" data-searchmode="tram" class="${mode === "tram" ? "on" : ""}" aria-pressed="${mode === "tram"}">🚋 電車</button>
+  </div>`;
+}
+
+function homeTopChromeHtml(mode) {
+  return `
+    <h1>香港巴士及電車路線到站時間</h1>
+    <p class="sub">涵蓋九巴、龍運、城巴、嶼巴、港鐵巴士及香港電車 · 即時班次來自運輸署及營辦商公開數據。</p>
     <div id="weatherzone">${getWeatherHtml()}</div>${peakNowBanner()}
-    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("rq", "路線、車站或地點（如 1A、K51）", state.routeQuery, "搜尋路線、車站或地點")}${keypadToggleBtnHtml("keypadbtn", state.keypadOpen, "巴士路線鍵盤")}<button type="button" class="iconbtn${state.nearbyOpen ? " on" : ""}" id="nearbybtn" aria-expanded="${state.nearbyOpen}" aria-label="附近車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button><button type="button" class="iconbtn${state.photoState.open ? " on" : ""}" id="photobtn" aria-expanded="${state.photoState.open}" aria-label="影相搵站"><span class="ic" aria-hidden="true">📷</span><span class="lb" aria-hidden="true">影相</span></button></div></div>
-    <div id="keypadzone"></div>
-    <div id="nearbyzone"></div>
-    <div id="photozone"></div>
-    <div id="favzone" style="${state.routeQuery.trim() ? "display:none" : ""}"></div>
-    <div id="rresults"></div>
-    <p id="searchintro" class="dim" style="${state.routeQuery.trim() ? "display:none" : ""}">涵蓋九巴、龍運、城巴、嶼巴及港鐵巴士。輸入路線編號、車站或地點名稱，結果會標明「路線」定「車站 / 地點」；點選路線睇沿途各站即時班次，點選車站睇嗰站所有路線。</p>
+    <div id="favalerts"></div>
+    ${searchSubModeToggleHtml(mode)}`;
+}
+
+function bindSearchSubModeToggle($app, curMode) {
+  $app.querySelectorAll("[data-searchmode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const next = b.dataset.searchmode;
+      if (curMode === next) return;
+      state.searchSubMode = next;
+      triggerRender({ scrollTop: true });
+    });
+  });
+}
+
+function tramDirOfGroup(g) {
+  const code = (groupCode(g) || "").toUpperCase();
+  if (code.endsWith("E")) return "E";
+  if (code.endsWith("W")) return "W";
+  const routes = [...(store.groupRoutes[g.idx]?.keys() || [])].map((i) => store.ROUTES[i]);
+  if (routes.some((r) => r.bound === "E") && !routes.some((r) => r.bound === "W")) return "E";
+  if (routes.some((r) => r.bound === "W") && !routes.some((r) => r.bound === "E")) return "W";
+  return null;
+}
+
+function renderFavTab($app) {
+  $app.innerHTML = `
+    ${homeTopChromeHtml("fav")}
+    <div id="favzone"></div>
     ${footerHtml()}`;
 
+  bindSearchSubModeToggle($app, "fav");
   bindSignalDismiss();
-  renderKeypadZone();
-  renderPhotoZone(document.getElementById("photozone"));
-  renderFavZone();
-  updateNearbyZone();
 
-  // Refresh Home favourites immediately when returning from background/another app after >=10s
-  const onHomeResume = () => {
-    if (document.hidden || state.tab !== "search" || state.view.name !== "home" || state.routeQuery.trim()) return;
+  let removeFavLoc = null;
+  const attachFavLoc = () => {
+    if (removeFavLoc) return;
+    const unsub = addLocListener(() => {
+      if (state.tab !== "search" || state.view.name !== "home" || resolveSearchSubMode() !== "fav") {
+        unsub();
+        removeFavLoc = null;
+        return;
+      }
+      if (state.favSortByDist && !state.favReorderMode) renderFavZone();
+    });
+    removeFavLoc = unsub;
+    registerCleanup(() => { if (removeFavLoc) { removeFavLoc(); removeFavLoc = null; } });
+  };
+  ensureHomeLocWatch = attachFavLoc;
+  registerCleanup(() => { if (ensureHomeLocWatch === attachFavLoc) ensureHomeLocWatch = null; });
+  if (state.favSortByDist) attachFavLoc();
+
+  renderFavZone();
+
+  const onFavResume = () => {
+    if (document.hidden || state.tab !== "search" || state.view.name !== "home" || resolveSearchSubMode() !== "fav") return;
     if (Date.now() - lastFavRefreshMs < 10000) return;
     const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
     if (!favOrderedEntries(curCol).length) return;
     clearEtaCache();
     loadFavouriteLive(curCol, { silent: true });
   };
-  document.addEventListener("visibilitychange", onHomeResume);
-  window.addEventListener("focus", onHomeResume);
+  document.addEventListener("visibilitychange", onFavResume);
+  window.addEventListener("focus", onFavResume);
   registerCleanup(() => {
-    document.removeEventListener("visibilitychange", onHomeResume);
-    window.removeEventListener("focus", onHomeResume);
+    document.removeEventListener("visibilitychange", onFavResume);
+    window.removeEventListener("focus", onFavResume);
   });
+}
+
+function renderTramBrowser($app) {
+  const allTramRoutes = store.ROUTES.filter((r) => r.co === "TRAM");
+  const byDir = {
+    E: allTramRoutes.filter((r) => r.bound === "E").sort((a, b) => b.stopIdxs.length - a.stopIdxs.length),
+    W: allTramRoutes.filter((r) => r.bound === "W").sort((a, b) => b.stopIdxs.length - a.stopIdxs.length),
+  };
+  const allTramGroups = store.GROUPS.filter((g) => g.cos.includes("TRAM"));
+
+  $app.innerHTML = `
+    ${homeTopChromeHtml("tram")}
+    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("tramq", "電車站名或站編號（如 76W、百德新街）", state.tramStopQuery, "搜尋電車站或站編號")}<button type="button" class="iconbtn${state.tramNearbyOpen ? " on" : ""}" id="tramnearbybtn" aria-expanded="${state.tramNearbyOpen}" aria-label="附近電車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button></div></div>
+    <div id="tramnearzone"></div>
+    <div id="tramstopresults"></div>
+    <div id="trambrowsebody" style="${state.tramStopQuery.trim() ? "display:none" : ""}">
+      <div class="seg seg2" id="tramdirbar" role="group" aria-label="電車行駛方向" style="margin:10px 0">
+        <button type="button" data-tramdir="E" class="${state.tramDir === "E" ? "on" : ""}" aria-pressed="${state.tramDir === "E"}">→ 東行（${byDir.E.length} 條）</button>
+        <button type="button" data-tramdir="W" class="${state.tramDir === "W" ? "on" : ""}" aria-pressed="${state.tramDir === "W"}">← 西行（${byDir.W.length} 條）</button>
+      </div>
+      <p class="dim small" style="margin:2px 0 8px">劃一車費：成人 $3.3 · 小童 $1.6 · 65歲或以上長者 $1.5（60–64歲樂悠咭 $2.0，落車付款）</p>
+      <div id="tramroutelist"></div>
+    </div>
+    ${footerHtml()}`;
+
+  bindSearchSubModeToggle($app, "tram");
+  bindSignalDismiss();
+  loadFavouriteAlerts();
+
+  const syncTramNearBtn = () => {
+    const nb = document.getElementById("tramnearbybtn");
+    if (!nb) return;
+    nb.classList.toggle("on", Boolean(state.tramNearbyOpen));
+    nb.setAttribute("aria-expanded", String(Boolean(state.tramNearbyOpen)));
+  };
+
+  const drawTramRoutes = () => {
+    const list = document.getElementById("tramroutelist");
+    if (!list) return;
+    const routes = byDir[state.tramDir] || byDir.E;
+    list.innerHTML = routes.map(routeCardHtml).join("");
+    bindRouteCards(list, "返回電車");
+  };
+
+  const drawTramNear = () => {
+    const zone = document.getElementById("tramnearzone");
+    if (!zone) return;
+    if (!state.tramNearbyOpen) { zone.innerHTML = ""; return; }
+    const status = getLocStatus();
+    const loc = getUserLoc();
+    if (status === "denied") {
+      zone.innerHTML = `<div class="card"><p class="dim small" style="margin:0">未有開啟定位，未能搵附近電車站。請喺瀏覽器／電話設定允許定位，或直接喺上面輸入電車站編號（如 76W）。</p></div>`;
+      return;
+    }
+    if (status === "unavailable") {
+      zone.innerHTML = `<div class="card"><p class="dim small" style="margin:0">此裝置未能提供定位，可直接瀏覽下面路線或輸入車站編號。</p></div>`;
+      return;
+    }
+    if (!loc || status !== "ok") {
+      zone.innerHTML = `<div class="card"><p class="dim small" style="margin:0">正在取得你的位置，尋找附近電車站…</p></div>`;
+      return;
+    }
+    const nearTram = nearestGroups(loc.lat, loc.lng, 1500, 40).filter((x) => x.g.cos.includes("TRAM"));
+    if (!nearTram.length) {
+      zone.innerHTML = `<div class="card"><p class="dim small" style="margin:0">📍 你目前未喺香港島電車沿線 1.5 公里內，可直接瀏覽下面東行／西行路線或輸入站編號。</p></div>`;
+      return;
+    }
+    let bestE = null, bestW = null, fallback = [];
+    for (const item of nearTram) {
+      const dir = tramDirOfGroup(item.g);
+      if (dir === "E" && !bestE) bestE = item;
+      else if (dir === "W" && !bestW) bestW = item;
+      else if (fallback.length < 2) fallback.push(item);
+    }
+    const picks = [bestE, bestW].filter(Boolean);
+    if (!picks.length) picks.push(...fallback.slice(0, 2));
+    zone.innerHTML = `<div style="margin:6px 0 2px"><span class="dim small bold">📍 最近電車站（點擊查看即時班次）</span></div>`
+      + picks.map(({ g, dist }) => {
+        const dir = tramDirOfGroup(g);
+        const dirTag = dir === "E" ? "東行 · " : dir === "W" ? "西行 · " : "";
+        return groupCardHtml(g, `<span class="small accent" style="display:block">${dirTag}約 ${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`);
+      }).join("");
+    bindGroupCards(zone, "返回電車");
+  };
+
+  const drawTramStopSearch = () => {
+    const out = document.getElementById("tramstopresults");
+    const body = document.getElementById("trambrowsebody");
+    if (!out) return;
+    const q = state.tramStopQuery.trim();
+    if (body) body.style.display = q ? "none" : "";
+    if (!q) { out.innerHTML = ""; return; }
+    const qUp = q.toUpperCase().replace(/\s+/g, "");
+    const fq = flat(q);
+    const matches = allTramGroups
+      .map((g) => {
+        const code = (groupCode(g) || "").toUpperCase();
+        if (code === qUp) return { g, rank: 0 };
+        if (code && code.startsWith(qUp)) return { g, rank: 1 };
+        if (g.flatTc.includes(fq) || g.flatEn.includes(fq)) return { g, rank: 2 };
+        return null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.rank - b.rank || a.g.nameTc.localeCompare(b.g.nameTc, "zh-Hant"))
+      .slice(0, 25);
+    if (!matches.length) {
+      out.innerHTML = `<p class="dim small">找不到符合「${esc(q)}」嘅電車站，請試車站名（如 銅鑼灣、百德新街）或站編號（如 76W、01E）。</p>`;
+      return;
+    }
+    out.innerHTML = `<p class="dim small">搵到 ${matches.length} 個電車站</p>`
+      + matches.map(({ g }) => groupCardHtml(g)).join("");
+    bindGroupCards(out, "返回電車");
+  };
+
+  document.getElementById("tramnearbybtn")?.addEventListener("click", () => {
+    state.tramNearbyOpen = !state.tramNearbyOpen;
+    if (state.tramNearbyOpen) startLocWatch();
+    syncTramNearBtn();
+    drawTramNear();
+    if (state.tramNearbyOpen) document.getElementById("tramnearzone")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
+  document.getElementById("tramdirbar")?.querySelectorAll("[data-tramdir]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.tramDir = b.dataset.tramdir;
+      document.getElementById("tramdirbar")?.querySelectorAll("[data-tramdir]").forEach((btn) => {
+        const on = btn.dataset.tramdir === state.tramDir;
+        btn.classList.toggle("on", on);
+        btn.setAttribute("aria-pressed", String(on));
+      });
+      drawTramRoutes();
+    });
+  });
+
+  bindLiveSearch(document.getElementById("tramq"), (value) => {
+    state.tramStopQuery = value;
+    if (value.trim() && state.tramNearbyOpen) {
+      state.tramNearbyOpen = false;
+      syncTramNearBtn();
+      drawTramNear();
+    }
+    drawTramStopSearch();
+  });
+
+  const unsubTramLoc = addLocListener(() => {
+    if (state.tab === "search" && state.view.name === "home" && resolveSearchSubMode() === "tram" && state.tramNearbyOpen) {
+      drawTramNear();
+    }
+  });
+  registerCleanup(unsubTramLoc);
+
+  if (state.tramNearbyOpen) startLocWatch();
+  drawTramNear();
+  drawTramRoutes();
+  drawTramStopSearch();
+}
+
+export function renderSearch($app) {
+  const mode = resolveSearchSubMode();
+  if (mode === "fav") {
+    renderFavTab($app);
+    return;
+  }
+  if (mode === "tram") {
+    renderTramBrowser($app);
+    return;
+  }
+  const hasQ = Boolean(state.routeQuery.trim());
+  $app.innerHTML = `
+    ${homeTopChromeHtml("bus")}
+    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("rq", "路線、車站或地點（如 1A、K51）", state.routeQuery, "搜尋路線、車站或地點")}${keypadToggleBtnHtml("keypadbtn", state.keypadOpen, "巴士路線鍵盤")}<button type="button" class="iconbtn${state.nearbyOpen ? " on" : ""}" id="nearbybtn" aria-expanded="${state.nearbyOpen}" aria-label="附近車站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button><button type="button" class="iconbtn${state.photoState.open ? " on" : ""}" id="photobtn" aria-expanded="${state.photoState.open}" aria-label="影相搵站"><span class="ic" aria-hidden="true">📷</span><span class="lb" aria-hidden="true">影相</span></button></div></div>
+    <div id="keypadzone"></div>
+    <div id="nearbyzone"></div>
+    <div id="photozone"></div>
+    <div id="rresults"></div>
+    <p id="searchintro" class="dim" style="${hasQ ? "display:none" : ""}">涵蓋九巴、龍運、城巴、嶼巴、港鐵巴士及香港電車。輸入路線編號、車站或地點名稱，結果會標明「路線」定「車站 / 地點」；點選路線睇沿途各站即時班次，點選車站睇嗰站所有路線。</p>
+    ${footerHtml()}`;
+
+  bindSearchSubModeToggle($app, "bus");
+  bindSignalDismiss();
+  loadFavouriteAlerts();
+  renderKeypadZone();
+  renderPhotoZone(document.getElementById("photozone"));
+  updateNearbyZone();
 
   let removeNearbyLoc = null;
   const attachNearbyLoc = () => {
     if (removeNearbyLoc) return;
     const unsub = addLocListener(() => {
-      if (state.tab !== "search" || state.view.name !== "home") {
+      if (state.tab !== "search" || state.view.name !== "home" || resolveSearchSubMode() !== "bus") {
         unsub();
         removeNearbyLoc = null;
         return;
       }
       if (state.nearbyOpen) updateNearbyZone();
-      if (state.favSortByDist && !state.favReorderMode) renderFavZone();
     });
     removeNearbyLoc = unsub;
     registerCleanup(() => { if (removeNearbyLoc) { removeNearbyLoc(); removeNearbyLoc = null; } });
   };
   ensureHomeLocWatch = attachNearbyLoc;
   registerCleanup(() => { if (ensureHomeLocWatch === attachNearbyLoc) ensureHomeLocWatch = null; });
-  if (state.nearbyOpen || state.favSortByDist) attachNearbyLoc();
+  if (state.nearbyOpen) attachNearbyLoc();
 
   document.getElementById("keypadbtn").addEventListener("click", () => {
     state.keypadOpen = !state.keypadOpen;
@@ -637,17 +891,11 @@ export function renderSearch($app) {
     if (state.photoState.open) document.getElementById("photozone")?.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
-  bindLiveSearch(document.getElementById("rq"), (value) => {
+  const liveSearchCtrl = bindLiveSearch(document.getElementById("rq"), (value) => {
     state.routeQuery = value;
     state.routeLimit = 30;
     state.routeStopLimit = 15;
     const hasQ = Boolean(value.trim());
-    const favzone = document.getElementById("favzone");
-    if (favzone) favzone.style.display = hasQ ? "none" : "";
-    if (!hasQ && Date.now() - lastFavRefreshMs >= 15000) {
-      const curCol = state.favCol || resolveActiveFavCollection(loadFavourites());
-      if (favOrderedEntries(curCol).length) loadFavouriteLive(curCol, { silent: true });
-    }
     const intro = document.getElementById("searchintro");
     if (intro) intro.style.display = hasQ ? "none" : "";
     if (hasQ && state.nearbyOpen) {
@@ -673,11 +921,11 @@ export function renderPlaceNearby($app, placeId) {
   $app.innerHTML = `
     <button class="accent bold" id="back">← 返回搜尋</button>
     <h2>📍 ${esc(place.nameTc)} 附近</h2>
-    <p class="dim small">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}800 米內的巴士站，按距離排序。點選車站查看即時班次。</p>
+    <p class="dim small">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}800 米內的車站，按距離排序。點選車站查看即時班次。</p>
     <div class="map" id="mapdiv"></div>
     <div class="chips"><button class="btn2" id="resetmap">重設地圖</button></div>
     <div id="locguide"></div>
-    ${near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("") || `<p class="dim">800 米內搵唔到巴士站。</p>`}
+    ${near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("") || `<p class="dim">800 米內搵唔到車站。</p>`}
     ${footerHtml()}`;
   document.getElementById("back").addEventListener("click", goBack);
   bindGroupCards($app, "返回搜尋");
@@ -712,7 +960,7 @@ export function renderNearby($app, groupIdx) {
   $app.innerHTML = `
     <button class="accent bold" id="back">← 返回搜尋</button>
     <h2>${esc(anchor.nameTc)} 附近</h2>
-    <p class="dim small">800 米內的巴士站，按距離排序。</p>
+    <p class="dim small">800 米內的車站，按距離排序。</p>
     <div class="map" id="mapdiv"></div>
     <div class="chips"><button class="btn2" id="resetmap">重設地圖</button></div>
     ${near.map(({ g, dist }) => groupCardHtml(g, `<span class="small accent" style="display:block">${Math.round(dist)} 米 · 步行約 ${Math.max(1, Math.round(dist / 80))} 分鐘</span>`)).join("")}

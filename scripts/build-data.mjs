@@ -34,13 +34,14 @@ const result = await rebuildDataFromOfficial(base, (t) => console.log(t), {
   refreshExistingFares: true,
   enrichTdGtfs: true,
   enrichMtrBus: true,
+  enrichTram: true,
 });
 
 writeFileSync(DATA_JSON, JSON.stringify(result.data));
 console.log(
   `data.json written: builtAt=${result.data.builtAt} routes=${result.routeCount} stops=${result.stopCount}`
   + ` updatedSeqs=${result.updatedSeqs} addedRoutes=${result.addedRoutes}`
-  + ` kmbSeq=${result.kmbSeqUpdated} nlb=${result.nlbUpdated} ctb=${result.ctbUpdated} mtrb=${result.mtrbUpdated}`
+  + ` kmbSeq=${result.kmbSeqUpdated} nlb=${result.nlbUpdated} ctb=${result.ctbUpdated} mtrb=${result.mtrbUpdated} tram=${result.tramUpdated}`
   + ` tdFares=${result.tdEnrichedFares}(+${result.tdUpdatedFares}upd) tdTimes=${result.tdEnrichedTimes}`
   + ` gtfsFares=${result.gtfsFaresUpdated} gtfsStages=${result.gtfsStagesUpdated} gtfsSched=${result.gtfsSchedulesUpdated}`
   + (result.partialNote ? ` partial: ${result.partialNote}` : " full update"),

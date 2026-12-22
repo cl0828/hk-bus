@@ -567,6 +567,239 @@ export function applyMtrBusFeeds({ routesCsv, stopsCsv, faresCsv, ensureStop, st
   return { added, updated };
 }
 
+// Ingest Hong Kong Tramways (香港電車 / 叮叮) 6 main routes (12 directions), 130 stops, fares & TD GTFS schedules.
+export function applyTramFeeds({
+  homeData,
+  tramXml,
+  gtfsStops,
+  gtfsStopTimes,
+  gtfsCalendar,
+  gtfsTrips,
+  gtfsFrequencies,
+  ensureStop,
+  routes,
+  routeStops,
+  masks,
+  routeBySrcDir,
+}) {
+  const ebStations = homeData?.data?.stations?.eastbound || [];
+  const wbStations = homeData?.data?.stations?.westbound || [];
+  const allStations = [...ebStations, ...wbStations];
+  if (allStations.length < 80) return { added: 0, updated: 0 };
+
+  const TRAM_LINE_META = {
+    "4001": { svcType: 1, origTc: "筲箕灣", origEn: "Shau Kei Wan", destTc: "上環(西港城)", destEn: "Western Market", defaultMin: 68 },
+    "4002": { svcType: 2, origTc: "筲箕灣", origEn: "Shau Kei Wan", destTc: "跑馬地", destEn: "Happy Valley", defaultMin: 54 },
+    "4003": { svcType: 3, origTc: "堅尼地城", origEn: "Kennedy Town", destTc: "跑馬地", destEn: "Happy Valley", defaultMin: 51 },
+    "4004": { svcType: 4, origTc: "石塘咀", origEn: "Shek Tong Tsui", destTc: "銅鑼灣", destEn: "Causeway Bay", defaultMin: 40 },
+    "4005": { svcType: 5, origTc: "北角", origEn: "North Point", destTc: "石塘咀", destEn: "Shek Tong Tsui", defaultMin: 52 },
+    "4007": { svcType: 6, origTc: "筲箕灣", origEn: "Shau Kei Wan", destTc: "堅尼地城", destEn: "Kennedy Town", defaultMin: 86 },
+  };
+
+  // Parse ROUTE_TRAM.xml for official journey times & flat fare
+  const xmlMeta = new Map();
+  if (tramXml) {
+    for (const m of String(tramXml).matchAll(/<ROUTE>([\s\S]*?)<\/ROUTE>/g)) {
+      const b = m[1];
+      const tag = (t) => (new RegExp(`<${t}>([\\s\\S]*?)</${t}>`).exec(b)?.[1] || "").trim();
+      const rid = tag("ROUTE_ID");
+      const jMin = parseInt(tag("JOURNEY_TIME"), 10);
+      const fare = parseFloat(tag("FULL_FARE"));
+      if (rid) {
+        xmlMeta.set(rid, {
+          journeyMin: Number.isFinite(jMin) && jMin > 0 ? jMin : null,
+          fare: Number.isFinite(fare) && fare > 0 ? fare : 3.3,
+        });
+      }
+    }
+  }
+
+  // Parse GTFS stops, calendar, trips, stop_times & frequencies for TRAM routes (4001..4007)
+  const gtfsStopMap = new Map();
+  for (const row of parseCsvRows(gtfsStops || "").rows) {
+    if (row.length >= 4) gtfsStopMap.set(row[0], { name: row[1], lat: parseFloat(row[2]), lng: parseFloat(row[3]) });
+  }
+  const calBySvc = new Map();
+  {
+    const { cols, rows } = parseCsvRows(gtfsCalendar || "");
+    for (const row of rows) {
+      const sid = row[cols.service_id];
+      if (!sid) continue;
+      const mask = [cols.monday, cols.tuesday, cols.wednesday, cols.thursday, cols.friday, cols.saturday, cols.sunday]
+        .map((i) => (row[i] === "1" ? "1" : "0"))
+        .join("");
+      calBySvc.set(sid, mask);
+    }
+  }
+  const repTrip = new Map(); // `${rid}|${dir}` -> tripId
+  const tripMeta = new Map(); // tripId -> { rid, dir, mask }
+  {
+    const { cols, rows } = parseCsvRows(gtfsTrips || "");
+    for (const row of rows) {
+      const rid = row[cols.route_id];
+      if (!TRAM_LINE_META[rid]) continue;
+      const tid = row[cols.trip_id];
+      const dir = String(tid || "").split("-")[1];
+      const mask = calBySvc.get(row[cols.service_id]);
+      if (!dir || !mask) continue;
+      tripMeta.set(tid, { rid, dir, mask });
+      const dk = `${rid}|${dir}`;
+      if (!repTrip.has(dk)) repTrip.set(dk, tid);
+    }
+  }
+  const repTripSet = new Set(repTrip.values());
+  const seqByTrip = new Map();
+  {
+    const { cols, rows } = parseCsvRows(gtfsStopTimes || "");
+    for (const row of rows) {
+      const tid = row[cols.trip_id];
+      if (!repTripSet.has(tid)) continue;
+      let list = seqByTrip.get(tid);
+      if (!list) { list = []; seqByTrip.set(tid, list); }
+      list.push([parseInt(row[cols.stop_sequence], 10) || 0, row[cols.stop_id]]);
+    }
+  }
+  const toGtfsMin = (s) => {
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(s || "").trim());
+    return m ? parseInt(m[1], 10) * 60 + parseInt(m[2], 10) : null;
+  };
+  const bandsByDir = new Map();
+  {
+    const { cols, rows } = parseCsvRows(gtfsFrequencies || "");
+    for (const row of rows) {
+      const tm = tripMeta.get(row[cols.trip_id]);
+      if (!tm) continue;
+      const start = toGtfsMin(row[cols.start_time]);
+      const end = toGtfsMin(row[cols.end_time]);
+      const hw = Math.max(1, Math.round((parseInt(row[cols.headway_secs], 10) || 600) / 60));
+      if (start == null || end == null) continue;
+      const dk = `${tm.rid}|${tm.dir}`;
+      let list = bandsByDir.get(dk);
+      if (!list) { list = []; bandsByDir.set(dk, list); }
+      list.push({ mask: tm.mask, start, end, hw });
+    }
+  }
+
+  const getMaskIdx = (m) => {
+    let idx = masks.indexOf(m);
+    if (idx < 0) { idx = masks.length; masks.push(m); }
+    return idx;
+  };
+  const nearestTramStation = (gs, pool) => {
+    let best = null, bestD = 1e9;
+    for (const hs of pool) {
+      const d = haversineM(gs.lat, gs.lng, parseFloat(hs.latitude), parseFloat(hs.longitude));
+      if (d < bestD) { bestD = d; best = hs; }
+    }
+    if (bestD > 120) {
+      for (const hs of allStations) {
+        const d = haversineM(gs.lat, gs.lng, parseFloat(hs.latitude), parseFloat(hs.longitude));
+        if (d < bestD) { bestD = d; best = hs; }
+      }
+    }
+    return bestD <= 160 ? best : null;
+  };
+
+  let added = 0, updated = 0;
+  for (const [rid, meta] of Object.entries(TRAM_LINE_META)) {
+    const xm = xmlMeta.get(rid) || { journeyMin: meta.defaultMin, fare: 3.3 };
+    const fare = xm.fare || 3.3;
+    const jMin = xm.journeyMin || meta.defaultMin;
+
+    for (const dir of ["1", "2"]) {
+      const dk = `${rid}|${dir}`;
+      const tid = repTrip.get(dk);
+      const rawSeq = (seqByTrip.get(tid) || []).slice().sort((a, b) => a[0] - b[0]);
+      if (rawSeq.length < 2) continue;
+
+      const firstGs = gtfsStopMap.get(rawSeq[0][1]);
+      const lastGs = gtfsStopMap.get(rawSeq[rawSeq.length - 1][1]);
+      if (!firstGs || !lastGs) continue;
+
+      const isEast = /EAST BOUND/i.test(firstGs.name) || /EAST BOUND/i.test(lastGs.name)
+        ? true
+        : /WEST BOUND/i.test(firstGs.name) || /WEST BOUND/i.test(lastGs.name)
+          ? false
+          : lastGs.lng > firstGs.lng;
+      const bound = isEast ? "E" : "W";
+      const pool = isEast ? ebStations : wbStations;
+
+      const stopIdxs = [];
+      for (const [, sid] of rawSeq) {
+        const gs = gtfsStopMap.get(sid);
+        if (!gs) continue;
+        const hs = nearestTramStation(gs, pool);
+        if (!hs) continue;
+        const altTc = hs.t_chinese_alternative_name ? ` (${hs.t_chinese_alternative_name})` : "";
+        const altEn = hs.english_alternative_name ? ` (${hs.english_alternative_name})` : "";
+        const si = ensureStop(
+          "TRAM",
+          String(hs.loc_code),
+          `${hs.t_chinese_name}${altTc}`,
+          `${hs.english_name}${altEn}`,
+          parseFloat(hs.latitude),
+          parseFloat(hs.longitude),
+        );
+        if (!stopIdxs.length || stopIdxs[stopIdxs.length - 1] !== si) stopIdxs.push(si);
+      }
+      if (stopIdxs.length < 2) continue;
+
+      // Determine exact origin & destination labels for dir 1 vs dir 2
+      const origTc = dir === "1" ? meta.origTc : meta.destTc;
+      const origEn = dir === "1" ? meta.origEn : meta.destEn;
+      const destTc = dir === "1" ? meta.destTc : meta.origTc;
+      const destEn = dir === "1" ? meta.destEn : meta.origEn;
+
+      // Compact service hours & frequency bands
+      const rawBands = bandsByDir.get(dk) || [];
+      const svcByMask = new Map();
+      const dedupBand = new Map();
+      for (const b of rawBands) {
+        const cur = svcByMask.get(b.mask);
+        if (!cur) svcByMask.set(b.mask, { first: b.start, last: b.end });
+        else {
+          if (b.start < cur.first) cur.first = b.start;
+          if (b.end > cur.last) cur.last = b.end;
+        }
+        const bk = `${b.mask}|${b.start}|${b.end}|${b.hw}`;
+        if (!dedupBand.has(bk)) dedupBand.set(bk, b);
+      }
+      const svcStr = [...svcByMask.entries()]
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([m, rg]) => `${m},${rg.first},${rg.last}`)
+        .join(";");
+      const bandStr = [...dedupBand.values()]
+        .sort((a, b) => a.mask.localeCompare(b.mask) || a.start - b.start)
+        .map((b) => `${getMaskIdx(b.mask)},${b.start},${b.end},${b.hw}`)
+        .join(";");
+
+      const dirKey = `tram|電車|${bound}|${meta.svcType}`;
+      const existing = routeBySrcDir.get(dirKey);
+      if (existing != null) {
+        const r = routes[existing];
+        r[6] = origTc; r[7] = origEn; r[8] = destTc; r[9] = destEn;
+        r[10] = fare; r[12] = jMin;
+        if (svcStr) r[13] = svcStr;
+        if (bandStr) r[17] = bandStr;
+        routeStops[existing] = stopIdxs;
+        updated++;
+      } else {
+        const ri = routes.length;
+        routes.push([
+          `TRAM|電車|${bound}|${meta.svcType}`, "TRAM", "TRAM", "電車", bound, meta.svcType,
+          origTc, origEn, destTc, destEn,
+          fare, null, jMin, svcStr, "tram", null, null, bandStr,
+        ]);
+        routeStops.push(stopIdxs);
+        routeBySrcDir.set(dirKey, ri);
+        added++;
+        updated++;
+      }
+    }
+  }
+  return { added, updated };
+}
+
 export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, opts = {}) {
   const headers = opts.headers;
   const capRetries = (r) => (opts.maxRetries != null ? Math.min(r, opts.maxRetries) : r);
@@ -965,12 +1198,48 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     } catch { /* non-fatal: keep existing MTR Bus snapshot */ }
   }
 
-  const anyUpdated = kmbRoutes.length > 0 || kmbSeqUpdated > 0 || nlbUpdated > 0 || ctbUpdated > 0 || mtrbUpdated > 0;
+  // Optional Hong Kong Tramways (香港電車 / 叮叮) official route, stop & schedule ingestion (server-side in GitHub Actions)
+  let tramUpdated = 0;
+  if (opts.enrichTram) {
+    onProgress("更新香港電車路線、車站及班次時間表中…");
+    try {
+      const gtfsBase = "https://static.data.gov.hk/td/pt-headway-en";
+      const [homeData, tramXml, gtfsStops, gtfsStopTimes, gtfsCalendar, gtfsTrips, gtfsFrequencies] = await Promise.all([
+        fetchJson("https://api.hktramways.com/api/v1/home", 30000, headers),
+        fetchText("https://static.data.gov.hk/td/routes-fares-xml/ROUTE_TRAM.xml", 30000, headers),
+        fetchText(`${gtfsBase}/stops.txt`, 45000, headers),
+        fetchText(`${gtfsBase}/stop_times.txt`, 60000, headers),
+        fetchText(`${gtfsBase}/calendar.txt`, 30000, headers),
+        fetchText(`${gtfsBase}/trips.txt`, 45000, headers),
+        fetchText(`${gtfsBase}/frequencies.txt`, 45000, headers),
+      ]);
+      const tramRes = applyTramFeeds({
+        homeData,
+        tramXml,
+        gtfsStops,
+        gtfsStopTimes,
+        gtfsCalendar,
+        gtfsTrips,
+        gtfsFrequencies,
+        ensureStop,
+        routes,
+        routeStops,
+        masks: base.masks,
+        routeBySrcDir,
+      });
+      tramUpdated = tramRes.updated;
+      addedRoutes += tramRes.added;
+      updatedSeqs += tramRes.updated;
+    } catch { /* non-fatal: keep existing Tram snapshot */ }
+  }
+
+  const anyUpdated = kmbRoutes.length > 0 || kmbSeqUpdated > 0 || nlbUpdated > 0 || ctbUpdated > 0 || mtrbUpdated > 0 || tramUpdated > 0;
   if (!anyUpdated) {
     throw new Error(`所有官方數據源暫時未能下載（${failures.join("；") || "網絡錯誤"}）`);
   }
 
   // Group new stops into existing same-name groups within 80 m, or create new group
+  // (Keep TRAM directional stops as dedicated TRAM-only stop groups so Eastbound/Westbound & bus stops stay clean)
   const groups = base.groups;
   const groupByName = new Map();
   groups.forEach((g, gi) => {
@@ -981,21 +1250,27 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   });
   for (const si of newStopIdxs) {
     const st = stops[si];
+    const stCo = cos[st[0]];
+    if (stCo === "TRAM") {
+      groups.push([st[2], st[3], -1, "TRAM", [si], st[4], st[5]]);
+      continue;
+    }
     const candidates = groupByName.get(flat(strings[st[2]])) || [];
     let joined = false;
     for (const gi of candidates) {
       const g = groups[gi];
+      if (g[3] === "TRAM") continue;
       if (haversineM(st[4], st[5], g[5], g[6]) <= 80) {
         g[4].push(si);
         const cosSet = new Set(g[3].split("+"));
-        cosSet.add(cos[st[0]]);
+        cosSet.add(stCo);
         g[3] = [...cosSet].join("+");
         joined = true;
         break;
       }
     }
     if (!joined) {
-      groups.push([st[2], st[3], -1, cos[st[0]], [si], st[4], st[5]]);
+      groups.push([st[2], st[3], -1, stCo, [si], st[4], st[5]]);
       const k = flat(strings[st[2]]);
       let list = groupByName.get(k);
       if (!list) { list = []; groupByName.set(k, list); }
@@ -1067,6 +1342,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
     nlbUpdated,
     ctbUpdated,
     mtrbUpdated,
+    tramUpdated,
     tdEnrichedFares,
     tdUpdatedFares,
     tdEnrichedTimes,

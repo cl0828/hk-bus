@@ -236,6 +236,24 @@ h2 { font-size: 19px; margin: 24px 0 12px; }
 .co-CTB { background: #ffd200; }
 .co-NLB { background: #3aa655; color: #fff; }
 .co-MTRB { background: #a81c31; color: #fff; }
+.co-TRAM { background: #14532d; color: #fff; }
+.tramcode {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  margin-left: 6px;
+  border-radius: 5px;
+  background: #14532d;
+  color: #fff;
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 800;
+  line-height: 1;
+  vertical-align: middle;
+  text-decoration: none;
+  letter-spacing: 0.02em;
+}
 
 .special {
   display: inline-flex;

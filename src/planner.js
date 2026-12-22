@@ -166,7 +166,10 @@ export function generateCandidates(planFrom, planTo) {
   const toPoint = endpointPoint(planTo);
 
   const rawFrom = [];
+  const seenFromGroups = new Set();
   const addFromGroup = (g, walk) => {
+    if (!g || seenFromGroups.has(g.idx)) return;
+    seenFromGroups.add(g.idx);
     for (const m of g.members) {
       for (const e of stopRoutes[m]) {
         if (ROUTES[e.routeIdx].special) continue;
@@ -181,22 +184,32 @@ export function generateCandidates(planFrom, planTo) {
     }
   };
   if (planFrom.type === "place") {
-    for (const { g } of nearestGroups(fromPoint.lat, fromPoint.lng, 600, 30)) {
-      addFromGroup(g, { placeTc: fromPoint.nameTc, placeEn: fromPoint.nameEn, lat: fromPoint.lat, lng: fromPoint.lng, endpointGroupIdx: null });
+    const walkBase = { placeTc: fromPoint.nameTc, placeEn: fromPoint.nameEn, lat: fromPoint.lat, lng: fromPoint.lng, endpointGroupIdx: null };
+    for (const { g } of nearestGroups(fromPoint.lat, fromPoint.lng, 600, 30)) addFromGroup(g, walkBase);
+    // Ensure nearby HK Tramways stops within 500 m are never crowded out by dense bus hubs (e.g. Central / Causeway Bay)
+    for (const { g } of nearestGroups(fromPoint.lat, fromPoint.lng, 500, 90).filter((x) => x.g.cos.includes("TRAM")).slice(0, 4)) {
+      addFromGroup(g, walkBase);
     }
   } else {
     const g = GROUPS[planFrom.idx];
+    const walkBase = { placeTc: g.nameTc, placeEn: g.nameEn, lat: g.lat, lng: g.lng, endpointGroupIdx: g.idx };
     addFromGroup(g, null);
     for (const { g: ng, dist } of nearbyGroupsOf(g, 250).slice(0, 8)) {
       if (dist <= 0) continue;
-      addFromGroup(ng, { placeTc: g.nameTc, placeEn: g.nameEn, lat: g.lat, lng: g.lng, endpointGroupIdx: g.idx });
+      addFromGroup(ng, walkBase);
+    }
+    for (const { g: ng, dist } of nearbyGroupsOf(g, 450).filter((x) => x.g.cos.includes("TRAM")).slice(0, 4)) {
+      addFromGroup(ng, dist <= 80 ? null : walkBase);
     }
   }
   for (const e of rawFrom) e.walkM = e.startWalk ? e.startWalk.distM : 0;
   const fromEntries = pruneEntries(rawFrom.filter((e) => !e.startWalk || e.walkM <= 650), true);
 
   const rawDest = [];
+  const seenDestGroups = new Set();
   const addDestGroup = (g, walk) => {
+    if (!g || seenDestGroups.has(g.idx)) return;
+    seenDestGroups.add(g.idx);
     for (const m of g.members) {
       for (const e of stopRoutes[m]) {
         if (ROUTES[e.routeIdx].special) continue;
@@ -211,15 +224,21 @@ export function generateCandidates(planFrom, planTo) {
     }
   };
   if (planTo.type === "place") {
-    for (const { g } of nearestGroups(toPoint.lat, toPoint.lng, 600, 30)) {
-      addDestGroup(g, { placeTc: toPoint.nameTc, placeEn: toPoint.nameEn, lat: toPoint.lat, lng: toPoint.lng, endpointGroupIdx: null });
+    const walkBase = { placeTc: toPoint.nameTc, placeEn: toPoint.nameEn, lat: toPoint.lat, lng: toPoint.lng, endpointGroupIdx: null };
+    for (const { g } of nearestGroups(toPoint.lat, toPoint.lng, 600, 30)) addDestGroup(g, walkBase);
+    for (const { g } of nearestGroups(toPoint.lat, toPoint.lng, 500, 90).filter((x) => x.g.cos.includes("TRAM")).slice(0, 4)) {
+      addDestGroup(g, walkBase);
     }
   } else {
     const g = GROUPS[planTo.idx];
+    const walkBase = { placeTc: g.nameTc, placeEn: g.nameEn, lat: g.lat, lng: g.lng, endpointGroupIdx: g.idx };
     addDestGroup(g, null);
     for (const { g: ng } of nearbyGroupsOf(g, 120)) addDestGroup(ng, null);
     for (const { g: ng } of nearbyGroupsOf(g, 400).filter((x) => x.dist > 120).slice(0, 10)) {
-      addDestGroup(ng, { placeTc: g.nameTc, placeEn: g.nameEn, lat: g.lat, lng: g.lng, endpointGroupIdx: g.idx });
+      addDestGroup(ng, walkBase);
+    }
+    for (const { g: ng, dist } of nearbyGroupsOf(g, 450).filter((x) => x.g.cos.includes("TRAM")).slice(0, 4)) {
+      addDestGroup(ng, dist <= 120 ? null : walkBase);
     }
   }
   for (const e of rawDest) e.walkM = e.endWalk ? e.endWalk.distM : 0;
@@ -925,7 +944,7 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal }) {
   {
     const walkMOf = (o) => o.legs.reduce((sum, l) => sum + (l.kind === "walk" ? (l.distM || 0) : 0), 0);
     const sigOf = (o) =>
-      o.walkOnly ? "WALK" : o.legs.filter((l) => l.kind === "bus").map((l) => `${l.r.route}:${l.boardTc}>${l.alightTc}`).join("+");
+      o.walkOnly ? "WALK" : o.legs.filter((l) => l.kind === "bus").map((l) => `${l.r.co === "TRAM" ? `${l.r.route}(${l.r.destTc})` : l.r.route}:${l.boardTc}>${l.alightTc}`).join("+");
     const netOf = (o) => netFareOfPlanOption(o) ?? o.totalFare ?? Infinity;
     const deduped = [];
     for (const o of [...finalOptions].sort((a, b) => a.totalMin - b.totalMin || netOf(a) - netOf(b))) {

@@ -66,14 +66,14 @@ function boardRowHtml(row, viaTc, g) {
   const relevantNotices = notices.filter((n) => n.status === "active" && (n.kind === "diversion" || n.stopSeqs.includes(row.seq)));
   return `<div class="card"><div class="favrow">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : ""}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: g ? g.nameTc : "", seq: row.seq })}<div style="flex:1;min-width:0">
     <button class="tapblock" data-route="${r.idx}" data-seq="${row.seq}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}，查看沿途車站">
-      <span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}${susp ? `<span class="badge suspended">此站暫停使用</span>` : reloc ? `<span class="badge relocated">車站已遷移</span>` : diversion ? `<span class="badge diversion">沿途改道</span>` : ""}
+      <span class="routeno">${esc(r.route)}</span>${r.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r.cos)}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}${susp ? `<span class="badge suspended">此站暫停使用</span>` : reloc ? `<span class="badge relocated">車站已遷移</span>` : diversion ? `<span class="badge diversion">沿途改道</span>` : ""}
       <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block;text-decoration:none;margin-top:2px">往 ${esc(r.destTc)}</span>
       <span class="enname pad-count" style="display:block">to ${esc(r.destEn)}</span>
       ${longLabel && longLabel.length > 8 ? `<span class="small bold warn-text" style="display:block;margin-top:3px">${esc(longLabel)}</span>` : ""}
       ${viaTc ? `<span class="accent bold small" style="display:block">經 ${esc(viaTc)}</span>` : ""}
       ${lastEtaHtml(fresh, r, row.seq)}
-      ${first && isArrivingEta(first.eta, nowMs) ? `<span class="accent bold small" style="display:block">🚌 即將到站</span>` : ""}
-      ${fareVal != null ? `<span class="fareline" style="display:block">${fareIsFull ? "全程車費" : "上車車費"}${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(fareVal, r.route, r.co)}${fareIsFull ? "" : "（分段）"}${ex ? ` · <span class="warn-text bold">${ex}</span>` : ""}</span>` : `<span class="fareline" style="display:block">車費不詳</span>`}
+      ${first && isArrivingEta(first.eta, nowMs) ? `<span class="accent bold small" style="display:block">${r.co === "TRAM" ? "🚋" : "🚌"} 即將到站</span>` : ""}
+      ${fareVal != null ? `<span class="fareline" style="display:block">${r.src === "tram" ? "劃一車費" : fareIsFull ? "全程車費" : "上車車費"}${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(fareVal, r.route, r.co)}${fareIsFull || r.src === "tram" ? "" : "（分段）"}${ex ? ` · <span class="warn-text bold">${ex}</span>` : ""}</span>` : `<span class="fareline" style="display:block">車費不詳</span>`}
       <span class="accent bold small" style="display:block;margin-top:3px">查看沿途車站 →</span>
     </button>
     ${relevantNotices.map((n) => noticeHtml(n, false)).join("")}
@@ -133,7 +133,8 @@ function drawBoard(g, rows) {
   })();
   const pins = loadBoardPins(g);
   const pinSet = new Set(pins);
-  const allRouteNos = [...new Set(dedupRows.filter((r) => !r.terminus).map((r) => r.r.routeUp))]
+  const pinIdOf = (r) => (r.co === "TRAM" ? r.destTc : r.routeUp);
+  const allRouteNos = [...new Set(dedupRows.filter((r) => !r.terminus).map((r) => pinIdOf(r.r)))]
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
 
   // Render #8 multi-route pin filter bar on stops serving >= 4 routes
@@ -183,7 +184,7 @@ function drawBoard(g, rows) {
   }
 
   const matched = dedupRows
-    .filter((row) => !pinSet.size || pinSet.has(row.r.routeUp))
+    .filter((row) => !pinSet.size || pinSet.has(pinIdOf(row.r)))
     .map((row) => ({ row, m: match(row) }))
     .filter((x) => x.m);
   const live = matched
@@ -305,7 +306,7 @@ export async function renderBoard($app, groupIdx, backLabel, mapOpen) {
   const code = groupCode(g);
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
-    <div id="boardhead" style="display:flex;align-items:flex-start;gap:4px;margin-top:6px">${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}<h2 style="flex:1;min-width:0;margin:8px 0 0">${esc(g.nameTc)}${code ? ` <span class="dim" style="font-size:14px">(${esc(code)})</span>` : ""}${coChips(g.cos)}</h2></div>
+    <div id="boardhead" style="display:flex;align-items:flex-start;gap:4px;margin-top:6px">${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: groupRoutesText(g) || undefined })}<h2 style="flex:1;min-width:0;margin:8px 0 0">${esc(g.nameTc)}${code ? (g.cos.includes("TRAM") ? `<span class="tramcode" title="電車站編號">${esc(code)}</span>` : ` <span class="dim" style="font-size:14px">(${esc(code)})</span>`) : ""}${coChips(g.cos)}</h2></div>
     <p class="dim small" style="margin-top:2px">${esc(g.nameEn)}</p>
     <div style="display:flex;gap:8px;margin:8px 0"><button type="button" class="btn2" id="planfrom" style="flex:1" aria-label="由${esc(g.nameTc)}出發，喺行程規劃填做起點站">由呢度出發</button><button type="button" class="btn2" id="planto" style="flex:1" aria-label="去${esc(g.nameTc)}，喺行程規劃填做目的地站">去呢度</button></div>
     ${fareChipRowHtml()}

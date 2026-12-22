@@ -1,7 +1,10 @@
-// Shared constants for Hong Kong Bus Routes (v5.0.3)
-export const APP_VERSION = "v5.0.3";
-export const APP_VERSION_DATE = "2026-12-22";
+// Shared constants for Hong Kong Bus Routes & Trams (v6.0)
+export const APP_VERSION = "v6.0";
+export const APP_VERSION_DATE = "2026-12-23";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
+
+// Cloudflare Worker CORS relay for Hong Kong Tramways live ETAs & notices (hybrid: auto-falls back to TD GTFS timetables)
+export const TRAM_ETA_PROXY_URL = "https://hk-tram-proxy.remix940291.workers.dev";
 
 export const DATA_CACHE_KEY = "hkbus-data-cache-v1"; // legacy localStorage key (migrated to IndexedDB)
 export const FAV_KEY = "hkbus-favourites-v1";
@@ -16,7 +19,7 @@ export const STALE_ETA_KEY = "hkbus-stale-eta-v1";
 
 export const LIVE_SEARCH_DEBOUNCE_MS = 300;
 
-export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴", MTRB: "港鐵巴士" };
+export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴", MTRB: "港鐵巴士", TRAM: "電車" };
 
 export const HK_HOLIDAYS = new Set([
   "2026-01-01", "2026-02-17", "2026-02-18", "2026-02-19", "2026-04-03", "2026-04-04",

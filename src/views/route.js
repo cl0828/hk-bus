@@ -1,7 +1,7 @@
 import { bindAlightButtons } from "../alight.js";
 import { getBbiOffersForRoute, loadBbi } from "../bbi.js";
 import { PROJECTED_FARE_NOTE } from "../constants.js";
-import { clearEtaCache, clocksHtml, computeBusMarks, etaStatusHtml, liveRouteEtas } from "../eta.js";
+import { clearEtaCache, clocksHtml, computeBusMarks, etaStatusHtml, fetchTramNotices, liveRouteEtas } from "../eta.js";
 import {
   bindFareChips,
   boardingFare,
@@ -90,11 +90,13 @@ export function buildRouteBusMarkers(r, etaResult, nowMs = Date.now()) {
   for (const [seq, mark] of marks.entries()) {
     const st = store.STOPS[r.stopIdxs[seq - 1]];
     if (!st?.lat || !st?.lng) continue;
+    const icon = r.co === "TRAM" ? "🚋" : "🚌";
+    const veh = r.co === "TRAM" ? "電車" : "巴士";
     out.push({
       lat: st.lat,
       lng: st.lng,
       gps: false,
-      title: `🚌 巴士${mark.arriving ? "即將抵達" : "正前往"}第 ${seq} 站「${st.nameTc}」· 預計 ${clockOf(mark.eta)} 到站`,
+      title: `${icon} ${veh}${mark.arriving ? "即將抵達" : "正前往"}第 ${seq} 站「${st.nameTc}」· 預計 ${clockOf(mark.eta)} 到站`,
     });
   }
   return out;
@@ -153,13 +155,13 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
   return `<li class="card" id="route-stop-${seq}" ${highlightSeq === seq ? 'style="outline:2px solid var(--accent)"' : ""}>
     <div class="stopflex">${favStarHtml({ id: `route-stop|${r.idx}|${g ? g.idx : si}`, kind: "route-stop", routeIdx: r.idx, route: r.route, co: r.co, destTc: r.destTc, groupIdx: g ? g.idx : null, stopNameTc: s.nameTc, seq })}<span class="seq">${di + 1}</span><div class="stopmain">
       <button class="tapblock" data-stopgroup="${g ? g.idx : ""}" aria-label="查看車站 ${esc(s.nameTc)} 的即時班次">
-        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${isTerminusStop && first ? `<span class="badge" style="background:var(--border);color:var(--text)">終點站</span>` : ""}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
+        <span class="stopname ${first ? "pad-count" : "pad-none"}" style="display:block">${esc(s.nameTc)}${r.src === "tram" && s.stopId ? `<span class="tramcode" title="電車站編號">${esc(s.stopId)}</span>` : ""}${isTerminusStop && first ? `<span class="badge" style="background:var(--border);color:var(--text)">終點站</span>` : ""}${susp.has(seq) ? `<span class="badge suspended">此站暫停使用</span>` : reloc.has(seq) ? `<span class="badge relocated">車站已遷移</span>` : ""}</span>
         <span class="enname pad-count" style="display:block">${esc(s.nameEn)}</span>
-        ${fare != null ? `<span class="fareline pad-count" style="display:block">上車 ${fareText(fare, r.route, r.co)}${isChange ? `<span class="mark">分段收費由此站起</span>` : ""}</span>` : ""}
+        ${fare != null ? `<span class="fareline pad-count" style="display:block">${r.src === "tram" ? "劃一" : "上車"} ${fareText(fare, r.route, r.co)}${isChange ? `<span class="mark">分段收費由此站起</span>` : ""}</span>` : ""}
       </button>
       ${longRemark && !susp.has(seq) ? `<div class="small bold warn-text" style="margin-top:3px">${esc(longRemark)}</div>` : ""}
       ${lastEtaHtml(etas, r, seq, seq === 1 ? "開出" : "到站")}
-      ${mark ? `<div class="accent bold small" style="margin-top:3px">🚌 ${seq === 1 ? `下一班車在此站開出 · 預計 ${clockOf(mark.eta)}` : (isArrivingEta(mark.eta, nowMs) ? "巴士即將到站" : `巴士正前往此站 · 預計 ${clockOf(mark.eta)} 到站`)}</div>` : ""}
+      ${mark ? `<div class="accent bold small" style="margin-top:3px">${r.co === "TRAM" ? "🚋" : "🚌"} ${seq === 1 ? `下一班車在此站開出 · 預計 ${clockOf(mark.eta)}` : (isArrivingEta(mark.eta, nowMs) ? `${r.co === "TRAM" ? "電車" : "巴士"}即將到站` : `${r.co === "TRAM" ? "電車" : "巴士"}正前往此站 · 預計 ${clockOf(mark.eta)} 到站`)}</div>` : ""}
     </div></div>
     ${first ? `<div style="padding-left:82px">${clocksHtml(etas, r, seq)}</div>` : ""}
     ${canSetAlight ? `<div style="display:flex;align-items:center;justify-content:flex-end;margin-top:8px"><button type="button" class="btn2" data-alight="${r.idx}|${seq}" aria-label="喺${esc(s.nameTc)}落車提醒">落車提醒</button></div>` : ""}
@@ -216,11 +218,11 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
 
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回")}</button>
-    <div style="margin-top:6px"><span class="routeno" style="font-size:28px">${esc(r.route)}</span>${coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>
+    <div style="margin-top:6px"><span class="routeno" style="font-size:28px">${esc(r.route)}</span>${r.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>
     <div class="stopname" style="text-decoration:none;font-size:19px">${esc(r.origTc)} → ${esc(r.destTc)}</div>
     <div class="enname">${esc(r.origEn)} → ${esc(r.destEn)}</div>
-    <div class="fareline" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span>${r.fare != null && r.fare > 0 ? `全程車費${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${ex ? ` · <span class="warn-text bold">${ex}</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `全程車費（星期日／公眾假期）${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${displayStopIdxs(r).length} 站</span>${fareChipHtml()}</div>
-    <div class="dim" style="font-size:12px;margin-top:2px">${PROJECTED_FARE_NOTE}</div>
+    <div class="fareline" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px"><span>${r.fare != null && r.fare > 0 ? `${r.src === "tram" ? "劃一車費" : "全程車費"}${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${ex ? ` · <span class="warn-text bold">${ex}</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `全程車費（星期日／公眾假期）${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"} · 共 ${displayStopIdxs(r).length} 站</span>${fareChipHtml()}</div>
+    <div class="dim" style="font-size:12px;margin-top:2px">${r.src === "tram" ? "劃一收費，落車付款（成人 $3.3 · 小童 $1.6 · 65歲或以上長者 $1.5；60–64歲樂悠咭 $2.0）" : PROJECTED_FARE_NOTE}</div>
     ${r.specialNoteTc ? `<div class="small bold warn-text">${esc(r.specialNoteTc)}</div>` : ""}
     ${svcText ? `<div class="dim small">服務時間（總站開出）：${esc(svcText)}</div>` : ""}
     ${changes.length ? `<div class="small" style="margin-top:4px"><span class="bold">分段收費：</span>${esc(changes.join(" · "))}</div>` : ""}
@@ -241,7 +243,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     <div id="routenight"></div>
     ${etaStatusHtml("etastatus")}
     <ol id="stoplist" style="list-style:none;margin:8px 0;padding:0"></ol>
-    <p class="dim small">即時班次每 45 秒自動更新。🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。</p>
+    <p class="dim small">即時班次每 45 秒自動更新。${r.src === "tram" ? "🚋 按即時到站時間推算，每部電車只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。" : "🚌 按即時到站時間推算，每部巴士只標示一次，放在佢下一站；圖示並非 GPS 實時位置，實際位置可能相差一站。"}</p>
     ${footerHtml()}`;
 
   document.getElementById("back").addEventListener("click", goBack);
@@ -545,11 +547,23 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     };
     renderBbi();
   });
-  loadNotices().then(() => {
+  loadNotices().then(async () => {
     if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) return;
     const notices = noticesForRoute(r);
     const zone = document.getElementById("routenotices");
-    if (zone) zone.innerHTML = notices.map((n) => noticeHtml(n, true)).join("");
+    let extraTramHtml = "";
+    if (r.co === "TRAM") {
+      const tramNotices = await fetchTramNotices().catch(() => []);
+      if (state.view.name !== "route" || state.view.routeIdx !== routeIdx) return;
+      extraTramHtml = (tramNotices || [])
+        .map((tn) => {
+          const title = String(tn?.t_chinese_title || tn?.english_title || "電車服務通告").trim();
+          const body = String(tn?.t_chinese_content || tn?.english_content || "").trim();
+          return `<div class="notice diversion" role="alert"><div class="bold small">🚋 ${esc(title)}</div>${body ? `<div class="small" style="margin-top:3px">${esc(body.slice(0, 180))}</div>` : ""}</div>`;
+        })
+        .join("");
+    }
+    if (zone) zone.innerHTML = extraTramHtml + notices.map((n) => noticeHtml(n, true)).join("");
     if (notices.length) drawStopList(r, lastEtaResult, activeHighlightSeq, notices);
   });
   fetchTrafficNews()

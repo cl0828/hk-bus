@@ -41,6 +41,7 @@ export const halfFare = (adult) => Math.ceil((adult / 2) * 10) / 10;
 
 export function convertFare(adult, route, co, type = fareType) {
   if (type === "adult") return adult;
+  if (co === "TRAM") return type === "child" ? 1.6 : 1.5;
   if (type === "child") return RESIDENT_ROUTES.has(String(route).toUpperCase()) ? adult : halfFare(adult);
   if (twoDollarExcluded(route, co)) return halfFare(adult);
   if (adult < 2) return adult;
@@ -85,6 +86,7 @@ export function nlbFareForDate(r, weekdayFare, date) {
 export function boardingFare(r, seq, date) {
   const total = r.stopIdxs.length;
   if (seq >= total || /落客站/.test(store.STOPS[r.stopIdxs[seq - 1]]?.nameTc || "")) return null;
+  if (r.src === "tram") return r.fare != null && r.fare > 0 ? r.fare : null;
   if (r.src === "nlb") {
     const p = hktParts(date || Date.now());
     const isHoliday = p.weekdayMon0 === 6 || HK_HOLIDAYS.has(p.ymd);

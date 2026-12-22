@@ -119,7 +119,9 @@ export function searchGroups(q) {
   for (const g of GROUPS) {
     const tc = g.flatTc, en = g.flatEn;
     let score = -1;
-    if (tokenRe) {
+    if (g.members.some((m) => STOPS[m].stopId.toUpperCase() === fq)) {
+      score = 0;
+    } else if (tokenRe) {
       if (tokenRe.test(g.nameTc) || tokenRe.test(g.nameEn)) score = 2;
       else if (g.members.some((m) => tokenRe.test(STOPS[m].nameTc) || tokenRe.test(STOPS[m].nameEn))) score = 3;
     } else if (tc === fq || en === fq) {
@@ -188,9 +190,11 @@ export function searchRoutes(q) {
   const fq = flat(q);
   const isAlnum = /^[A-Z0-9]+$/.test(qUp);
   const nameOk = /[\u4e00-\u9fff]/.test(q) ? q.length >= 2 : qUp.replace(/[^A-Z]/g, "").length >= 3;
+  const isTramQuery = /^(電車|香港電車|叮叮|TRAM|TRAMS|DING|DINGDING)$/.test(qUp) || fq === "電車" || fq === "叮叮";
 
   const hits = store.ROUTES.filter((r) =>
-    r.routeUp === qUp
+    (isTramQuery && r.co === "TRAM")
+    || r.routeUp === qUp
     || (isAlnum && r.routeUp.startsWith(qUp))
     || (nameOk && (r.origFlatTc.includes(fq) || r.destFlatTc.includes(fq) || r.origFlatEn.includes(fq) || r.destFlatEn.includes(fq))),
   );
@@ -209,13 +213,16 @@ export function searchRoutes(q) {
   );
 
   // Merge service variants of the same direction; longest variant opens on tap.
+  // Skip merging for Hong Kong Tramways (TRAM), where each of the 12 directions is a distinct main line.
   const merged = [];
   const groups = [];
   for (const r of hits) {
-    const g = groups.find(
-      (x) => x.route.co === r.co && x.route.route === r.route && x.route.bound === r.bound
-        && (x.dests.includes(r.destTc) || x.origs.includes(r.origTc)),
-    );
+    const g = r.co === "TRAM"
+      ? null
+      : groups.find(
+          (x) => x.route.co === r.co && x.route.route === r.route && x.route.bound === r.bound
+            && (x.dests.includes(r.destTc) || x.origs.includes(r.origTc)),
+        );
     if (!g) {
       const entry = { route: r, counts: [displayStopIdxs(r).length], variants: 1, origs: [r.origTc], dests: [r.destTc] };
       groups.push(entry);
@@ -253,7 +260,7 @@ export function groupCardHtml(g, extra) {
   const code = groupCode(g);
   const dirText = groupRoutesText(g);
   return `<div class="card"><div class="favrow">${favStarHtml({ id: `stop|${g.idx}`, kind: "stop", groupIdx: g.idx, nameTc: g.nameTc, nameEn: g.nameEn, dirTc: dirText || undefined })}<button class="tapblock" data-group="${g.idx}" aria-label="車站 ${esc(g.nameTc)}，查看即時班次">
-    <span class="kindbadge">車站</span>${isFavGroup(g) ? favBadgeHtml() : ""}<span class="stopname">${esc(g.nameTc)}</span>${code ? ` <span class="dim small">(${esc(code)})</span>` : ""}${coChips(g.cos)}
+    <span class="kindbadge">車站</span>${isFavGroup(g) ? favBadgeHtml() : ""}<span class="stopname">${esc(g.nameTc)}</span>${code ? (g.cos.includes("TRAM") ? `<span class="tramcode" title="電車站編號">${esc(code)}</span>` : ` <span class="dim small">(${esc(code)})</span>`) : ""}${coChips(g.cos)}
     <span class="enname" style="display:block">${esc(g.nameEn)}</span>
     ${extra || ""}
     <span class="dim small" style="display:block;margin-top:2px">${esc(dirText)}</span>
@@ -277,11 +284,11 @@ export function routeCardHtml(r) {
   const ft = getFareType();
   const ex = excludedNote(r.route, r.co);
   return `<div class="card"><button class="tapblock" data-route="${r.idx}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}">
-    <span class="kindbadge">路線</span>${isFavRoute(r) ? favBadgeHtml() : ""}<span class="routeno">${esc(r.route)}</span>${coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
+    <span class="kindbadge">路線</span>${isFavRoute(r) ? favBadgeHtml() : ""}<span class="routeno">${esc(r.route)}</span>${r.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
     <span class="enname" style="display:block">${esc(r.origEn)} → ${esc(r.destEn)}</span>
     ${r.specialNoteTc ? `<span class="small bold warn-text" style="display:block">${esc(r.specialNoteTc)}</span>` : ""}
-    <span class="fareline" style="display:block">${r.fare != null && r.fare > 0 ? `全程${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${ex ? ` · <span class="warn-text bold">${ex}，長者半價</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
+    <span class="fareline" style="display:block">${r.fare != null && r.fare > 0 ? `${r.src === "tram" ? "劃一" : "全程"}${ft !== "adult" ? `（${fareTypeLabel()}）` : ""} ${fareText(r.fare, r.route, r.co)}${r.fareHoliday != null && r.fareHoliday > 0 && r.fareHoliday !== r.fare ? `（星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}）` : ""}${ex ? ` · <span class="warn-text bold">${ex}，長者半價</span>` : ""}` : r.fareHoliday != null && r.fareHoliday > 0 ? `星期日／公眾假期 ${fareText(r.fareHoliday, r.route, r.co)}` : "車費不詳"}${r.journeyMin != null ? ` · 全程約 ${r.journeyMin} 分鐘` : " · 全程時間不詳"}${svc ? ` · ${svc}` : ""}</span>
     ${r.variantNoteTc ? `<span class="dim small" style="display:block">${esc(r.variantNoteTc)}</span>` : ""}
   </button></div>`;
 }

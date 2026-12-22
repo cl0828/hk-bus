@@ -1,4 +1,4 @@
-import { STALE_ETA_KEY } from "./constants.js";
+import { STALE_ETA_KEY, TRAM_ETA_PROXY_URL } from "./constants.js";
 import { annotateFirstLast, firstLastBadges } from "./services.js";
 import { lsGet, lsSet } from "./storage.js";
 import { store } from "./store.js";
@@ -15,6 +15,8 @@ const kmbStopEtaCache = createLruMap(250);
 const ctbStopEtaCache = createLruMap(200);
 const nlbStopEtaCache = createLruMap(150);
 const mtrbScheduleCache = createLruMap(80);
+const tramStopEtaCache = createLruMap(150);
+let tramNoticesCache = null;
 
 // Weak-network stale-while-revalidate ETA fallback (#13):
 // Stores last-known valid ETAs (absolute ISO timestamps) up to 20 min so tunnels / MTR exits
@@ -81,6 +83,7 @@ export function clearEtaCache() {
   ctbStopEtaCache.clear();
   nlbStopEtaCache.clear();
   mtrbScheduleCache.clear();
+  tramStopEtaCache.clear();
 }
 
 export function kmbStopEta(stopId) {
@@ -189,6 +192,71 @@ export function parseNlbEtaTime(s) {
   return m ? `${m[1]}T${m[2]}+08:00` : null;
 }
 
+const TRAM_DEST_CODES = {
+  "堅尼地城": ["KTT"],
+  "筲箕灣": ["SKT"],
+  "上環(西港城)": ["WMT", "WM"],
+  "跑馬地": ["HVT", "HVT_B", "HVT_K"],
+  "銅鑼灣": ["CBT"],
+  "北角": ["NPT"],
+  "石塘咀": ["WST"],
+};
+
+// Parse HK Tramways `/api/v1/tram-eta/{stopId}/{direction}` JSON payload (pure, unit-testable)
+export function parseTramStopEtas(raw, nowMs = Date.now()) {
+  const list = raw?.data?.etas;
+  if (!Array.isArray(list)) return [];
+  const maxFutureMs = nowMs + 90 * 60000; // ignore next-morning SCHEDULED trams >90 min away
+  const out = [];
+  for (const item of list) {
+    const destCode = String(item?.destination_code || "").trim().toUpperCase();
+    const etaType = String(item?.eta_type || "").trim().toUpperCase();
+    const arrMin = parseInt(item?.arriving_in, 10);
+    let iso = parseNlbEtaTime(item?.estimated_arrival_time);
+    if (!iso && Number.isFinite(arrMin) && arrMin >= 0) {
+      iso = new Date(nowMs + arrMin * 60000).toISOString();
+    }
+    if (!iso) continue;
+    const t = Date.parse(iso);
+    if (!Number.isFinite(t) || t < nowMs - 60000) continue;
+    if (etaType === "SCHEDULED" && t > maxFutureMs) continue;
+    if (t > nowMs + 150 * 60000) continue;
+    const rmk = etaType === "SCHEDULED" ? "預定班次" : "";
+    out.push({ eta: iso, rmk, destCode, etaType });
+  }
+  out.sort((a, b) => a.eta.localeCompare(b.eta));
+  return out;
+}
+
+export function tramStopEta(stopId, bound) {
+  if (!TRAM_ETA_PROXY_URL) return Promise.resolve(null);
+  const dir = bound === "E" ? "eastbound" : "westbound";
+  const key = `${stopId}|${dir}`;
+  const hit = tramStopEtaCache.get(key);
+  if (hit && Date.now() - hit.at < 15000) return hit.promise;
+  const promise = fetchJson(
+    `${TRAM_ETA_PROXY_URL}/api/v1/tram-eta/${encodeURIComponent(stopId)}/${dir}`,
+    6500,
+  )
+    .then((raw) => (raw && raw.success && Array.isArray(raw?.data?.etas) ? parseTramStopEtas(raw, Date.now()) : null))
+    .catch(() => { tramStopEtaCache.delete(key); return null; });
+  tramStopEtaCache.set(key, { at: Date.now(), promise });
+  return promise;
+}
+
+export async function fetchTramNotices() {
+  if (!TRAM_ETA_PROXY_URL) return [];
+  if (tramNoticesCache && Date.now() - tramNoticesCache.at < 5 * 60000) return tramNoticesCache.list;
+  try {
+    const raw = await fetchJson(`${TRAM_ETA_PROXY_URL}/api/v1/notices`, 5000);
+    const list = Array.isArray(raw?.data) ? raw.data : [];
+    tramNoticesCache = { at: Date.now(), list };
+    return list;
+  } catch {
+    return tramNoticesCache?.list || [];
+  }
+}
+
 export async function liveEtasAtStop(r, stop) {
   const staleKey = `s|${r.key}|${stop.stopId}`;
   const finishOk = (etas, remarks = []) => {
@@ -205,6 +273,18 @@ export async function liveEtasAtStop(r, stop) {
   };
 
   try {
+    if (r.src === "tram") {
+      const all = await tramStopEta(stop.stopId, r.bound);
+      if (!all) return fallbackStale();
+      const wanted = TRAM_DEST_CODES[r.destTc];
+      const rows = wanted
+        ? all.filter((e) => wanted.includes(e.destCode))
+        : all;
+      return finishOk(
+        freshEtas(rows.map((e) => ({ eta: e.eta, rmk: e.rmk })), Date.now()),
+        [],
+      );
+    }
     if (r.src === "mtrb") {
       const sched = await mtrBusSchedule(r.route);
       if (!sched) return fallbackStale();

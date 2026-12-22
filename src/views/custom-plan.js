@@ -39,6 +39,16 @@ export function saveCustomCombos(list) {
   lsSet(CUSTOM_SAVED_KEY, JSON.stringify((list || []).slice(0, MAX_SAVED_COMBOS)));
 }
 
+function routeShortLabel(r) {
+  if (!r) return "";
+  return r.co === "TRAM" ? `電車(往${r.destTc})` : r.route;
+}
+
+function routeExcludeToken(r) {
+  if (!r) return "";
+  return r.co === "TRAM" ? r.key : r.route;
+}
+
 function serializeCustomCombo(cp) {
   const r1 = cp.leg1RouteIdx != null ? store.ROUTES[cp.leg1RouteIdx] : null;
   const ic1 = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
@@ -49,9 +59,9 @@ function serializeCustomCombo(cp) {
   const l3 = cp.useLeg3 ? cp.leg3RouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean) : [];
   const alight = cp.alightGroupIdx != null ? store.GROUPS[cp.alightGroupIdx] : null;
   const boardSt = store.STOPS[r1.stopIdxs[(cp.leg1BoardSeq || 1) - 1]];
-  const l1Label = [r1.route, ...l1Extras.map((x) => x.route)].join("/");
-  const l2Label = l2.map((x) => x.route).join("/");
-  const l3Label = l3.map((x) => x.route).join("/");
+  const l1Label = [routeShortLabel(r1), ...l1Extras.map(routeShortLabel)].join("/");
+  const l2Label = l2.map(routeShortLabel).join("/");
+  const l3Label = l3.map(routeShortLabel).join("/");
   const label = cp.useLeg3 && ic2 && l3.length
     ? `${l1Label} → ${ic1.nameTc} → ${l2Label} → ${ic2.nameTc} → ${l3Label}${alight ? ` → ${alight.nameTc}` : ""}`
     : `${l1Label} → ${ic1.nameTc} → ${l2Label}${alight ? ` → ${alight.nameTc}` : ""}`;
@@ -199,6 +209,10 @@ export function reverseCustomPlanState(cp) {
   return true;
 }
 
+function tramOrCoChips(r) {
+  return r?.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r?.cos || []);
+}
+
 function basisTag(basis) {
   return basis === "live" ? "即時班次" : "時間表預估";
 }
@@ -265,7 +279,7 @@ function customTripCardHtml(trip, meta) {
     return `<div class="card">
       ${trip.isLast1 ? `<div style="margin-bottom:4px"><span class="tag red">尾班車 · 錯過就冇車</span></div>` : ""}
       <div class="planhead">
-        <span class="times"><span class="routeno" style="font-size:20px">${esc(r1.route)}</span> ${clockOf(trip.dep1)} 開出</span>
+        <span class="times"><span class="routeno" style="font-size:20px">${esc(routeShortLabel(r1))}</span> ${clockOf(trip.dep1)} 開出</span>
       </div>
       <p class="dim small" style="margin:4px 0">${esc(board1NameTc)} 上車（${basisTag(trip.basis1)}）${trip.board1WalkM > 0 ? ` · 步行約 ${trip.board1WalkM} 米` : ""} → 預計 ${clockOf(trip.arr1)} 到「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）</p>
       <p class="small warn-text bold" style="margin:6px 0 0">到達「${esc(meta.ic1NameTc)}」後 2 小時內暫無已選路線可接駁（可能已過尾班車或當日無服務）。</p>
@@ -275,8 +289,8 @@ function customTripCardHtml(trip, meta) {
   const bestBbi = optionBbiSummary(best, trip, meta);
   const fareVal = bestBbi ? bestBbi.netTotal : null;
   const bestRouteChain = best.leg3
-    ? `${r1.route} → ${best.leg2.r.route} → ${best.leg3.r.route}`
-    : `${r1.route} → ${best.leg2.r.route}`;
+    ? `${routeShortLabel(r1)} → ${routeShortLabel(best.leg2.r)} → ${routeShortLabel(best.leg3.r)}`
+    : `${routeShortLabel(r1)} → ${routeShortLabel(best.leg2.r)}`;
 
   const leg2WaitBadge = best.leg2.tight
     ? `<span class="tag amber">⚠️ 轉車緊迫 · 等約 ${best.leg2.waitMin} 分鐘</span>`
@@ -300,7 +314,7 @@ function customTripCardHtml(trip, meta) {
     }
     if (!leg.backup) return "";
     const diffMin = Math.max(1, Math.round((leg.backup.dep.getTime() - leg.dep.getTime()) / 60000));
-    return `<div class="dim small" style="margin-top:3px">後備下一班 ${esc(leg.r.route)}：${clockOf(leg.backup.dep)} 開出（遲 ${diffMin} 分鐘${leg.backup.isLast ? " · 尾班車" : ""}）</div>`;
+    return `<div class="dim small" style="margin-top:3px">後備下一班 ${esc(routeShortLabel(leg.r))}：${clockOf(leg.backup.dep)} 開出（遲 ${diffMin} 分鐘${leg.backup.isLast ? " · 尾班車" : ""}）</div>`;
   };
 
   return `<div class="card">
@@ -310,7 +324,7 @@ function customTripCardHtml(trip, meta) {
       ${fareVal != null ? `<span class="fare">$${fareVal.toFixed(1)}</span>` : ""}
     </div>
     <p class="small" style="margin:4px 0">
-      <button data-route="${r1.idx}" style="min-height:0"><span class="routeno" style="font-size:16px">${esc(r1.route)}</span></button>${coChips(r1.cos)}
+      <button data-route="${r1.idx}" style="min-height:0"><span class="routeno" style="font-size:16px">${esc(r1.route)}</span></button>${tramOrCoChips(r1)}
       <span class="dim">${clockOf(trip.dep1)} 由「${esc(board1NameTc)}」開出（${basisTag(trip.basis1)}${trip.rmk1 ? ` · ${esc(trip.rmk1)}` : ""}）${trip.board1WalkM > 0 ? ` · 🚶 步行約 ${trip.board1WalkM} 米去上車` : ""}</span>
       <span class="dim" style="display:block">預計 ${clockOf(trip.arr1)} 到達「${esc(meta.ic1NameTc)}」（車程約 ${trip.ride1} 分鐘）${trip.alight1Seq ? ` <button type="button" class="btn2 alight-mini" data-alight="${r1.idx}|${trip.alight1Seq}" aria-label="設定 ${esc(r1.route)} 喺${esc(meta.ic1NameTc)}落車提醒">落車提醒</button>` : ""}</span>
       ${trip.isLast1 ? `<span class="red-text bold" style="display:block">⚠️ 此班 ${esc(r1.route)} 為尾班車，今日已無下一班車</span>` : ""}
@@ -320,7 +334,7 @@ function customTripCardHtml(trip, meta) {
       <div style="margin-bottom:4px"><span class="bold accent">🏆 最佳接駁：${esc(bestRouteChain)}</span></div>
       <div class="leg" style="margin:6px 0">
         <div>
-          <button data-route="${best.leg2.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg2.r.route)}</span></button>${coChips(best.leg2.r.cos)}
+          <button data-route="${best.leg2.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg2.r.route)}</span></button>${tramOrCoChips(best.leg2.r)}
           <span class="bold">${clockOf(best.leg2.dep)} 開出</span>
           <span class="dim small">（${basisTag(best.leg2.basis)}${best.leg2.rmk ? ` · ${esc(best.leg2.rmk)}` : ""}）</span>
         </div>
@@ -330,7 +344,7 @@ function customTripCardHtml(trip, meta) {
       </div>
       ${best.leg3 ? `<div class="leg" style="margin:8px 0 2px;border-left-color:#38bdf8">
         <div>
-          <button data-route="${best.leg3.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg3.r.route)}</span></button>${coChips(best.leg3.r.cos)}
+          <button data-route="${best.leg3.r.idx}" style="min-height:0"><span class="routeno" style="font-size:17px">${esc(best.leg3.r.route)}</span></button>${tramOrCoChips(best.leg3.r)}
           <span class="bold">${clockOf(best.leg3.dep)} 開出</span>
           <span class="dim small">（${basisTag(best.leg3.basis)}${best.leg3.rmk ? ` · ${esc(best.leg3.rmk)}` : ""}）</span>
         </div>
@@ -349,7 +363,7 @@ function customTripCardHtml(trip, meta) {
     ${trip.alternatives.length ? `<div class="custom-alts">
       <p class="dim small bold" style="margin:0 0 4px">其他已選候選路線</p>
       ${trip.alternatives.map((alt) => {
-        const label = alt.leg3 ? `${alt.leg2.r.route} → ${alt.leg3.r.route}` : alt.leg2.r.route;
+        const label = alt.leg3 ? `${routeShortLabel(alt.leg2.r)} → ${routeShortLabel(alt.leg3.r)}` : routeShortLabel(alt.leg2.r);
         const altBbi = optionBbiSummary(alt, trip, meta);
         const fAlt = altBbi ? altBbi.netTotal : null;
         return `<div class="custom-alt-row">
@@ -451,7 +465,7 @@ function connectingPickerListHtml(groupIdx, selectedIdxs, excludeRouteNos, query
   const maxReached = selectedIdxs.length >= MAX_CUSTOM_LEG_ROUTES;
   return `${!query.trim() ? `<p class="dim small" style="margin:4px 0">此轉車站可接駁路線（點按加入，最多 ${MAX_CUSTOM_LEG_ROUTES} 條，可上下捲動）：</p>` : ""}
     <div class="picklist picklist-scroll">${visible.map((x) => `<button type="button" data-addleg="${legNum}" data-ri="${x.routeIdx}" ${maxReached ? "disabled" : ""} style="${maxReached ? "opacity:.45" : ""}">
-      <span class="routeno" style="font-size:17px">${esc(x.r.route)}</span>${coChips(x.r.cos)}
+      <span class="routeno" style="font-size:17px">${esc(x.r.route)}</span>${tramOrCoChips(x.r)}
       <span class="bold">往 ${esc(x.r.destTc)}</span>
       ${x.viaTc ? `<span class="accent small bold"> · 經 ${esc(x.viaTc)}</span>` : ""}
       ${x.walkM > 0 ? `<span class="dim small" style="display:block">🚶 需步行約 ${x.walkM} 米轉乘</span>` : ""}
@@ -469,7 +483,12 @@ function leg1ExtraPickerListHtml(cp, ic1NameTc) {
       : "";
   }
   const visible = alts.slice(0, cp.leg1ExtraQuery.trim() ? 12 : 8);
-  return `<div class="chips" style="margin:6px 0 2px">${visible.map((x) => `<button type="button" class="chip" data-addleg="1" data-ri="${x.routeIdx}" ${maxReached ? "disabled" : ""} style="${maxReached ? "opacity:.45" : ""}">+ ${esc(x.r.route)} <span class="dim small">${x.walkM > 0 ? `(${x.walkM}米)` : `往${esc(x.r.destTc)}`}</span></button>`).join("")}</div>`;
+  return `<div class="chips" style="margin:6px 0 2px">${visible.map((x) => {
+    const sub = x.r.co === "TRAM"
+      ? `往${esc(x.r.destTc)}${x.walkM > 0 ? ` (${x.walkM}米)` : ""}`
+      : (x.walkM > 0 ? `(${x.walkM}米)` : `往${esc(x.r.destTc)}`);
+    return `<button type="button" class="chip" data-addleg="1" data-ri="${x.routeIdx}" ${maxReached ? "disabled" : ""} style="${maxReached ? "opacity:.45" : ""}">+ ${esc(x.r.route)} <span class="dim small">${sub}</span></button>`;
+  }).join("")}</div>`;
 }
 
 export function renderCustomPlan($app, subModeToggleHtml) {
@@ -478,7 +497,8 @@ export function renderCustomPlan($app, subModeToggleHtml) {
 
   const r1 = cp.leg1RouteIdx != null ? store.ROUTES[cp.leg1RouteIdx] : null;
   const leg1Extras = cp.leg1ExtraRouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
-  const leg1AllRouteNos = r1 ? [r1.route, ...leg1Extras.map((x) => x.route)] : [];
+  const leg1AllRouteNos = r1 ? [routeExcludeToken(r1), ...leg1Extras.map(routeExcludeToken)] : [];
+  const leg1DisplayNos = r1 ? [routeShortLabel(r1), ...leg1Extras.map(routeShortLabel)] : [];
   const leg1Hits = !r1 && cp.leg1Query.trim() ? searchRoutes(cp.leg1Query).slice(0, 12) : [];
   const ic1Cands = r1 && cp.leg1BoardSeq ? interchangeCandidatesAfter(r1.idx, cp.leg1BoardSeq) : { hubs: [], all: [] };
   const ic1Group = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
@@ -504,16 +524,16 @@ export function renderCustomPlan($app, subModeToggleHtml) {
 
   const crumbParts = [];
   if (r1) {
-    const leg1Label = leg1AllRouteNos.join("/");
+    const leg1Label = leg1DisplayNos.join("/");
     crumbParts.push(`<span class="bold">${esc(leg1Label)}</span>`);
     crumbParts.push(ic1Group ? `<span>${esc(ic1Group.nameTc)}</span>` : `<span class="step-pending">揀轉車站 1</span>`);
     if (ic1Group) {
-      crumbParts.push(leg2Routes.length ? `<span class="bold">${esc(leg2Routes.map((x) => x.route).join("/"))}</span>` : `<span class="step-pending">揀第 2 程</span>`);
+      crumbParts.push(leg2Routes.length ? `<span class="bold">${esc(leg2Routes.map(routeShortLabel).join("/"))}</span>` : `<span class="step-pending">揀第 2 程</span>`);
     }
     if (cp.useLeg3 && ic1Group && leg2Routes.length) {
       crumbParts.push(ic2Group ? `<span>${esc(ic2Group.nameTc)}</span>` : `<span class="step-pending">揀轉車站 2</span>`);
       if (ic2Group) {
-        crumbParts.push(leg3Routes.length ? `<span class="bold">${esc(leg3Routes.map((x) => x.route).join("/"))}</span>` : `<span class="step-pending">揀第 3 程</span>`);
+        crumbParts.push(leg3Routes.length ? `<span class="bold">${esc(leg3Routes.map(routeShortLabel).join("/"))}</span>` : `<span class="step-pending">揀第 3 程</span>`);
       }
     }
     if (leg2Routes.length) {
@@ -542,7 +562,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       ${r1 ? `
         <div style="display:flex;align-items:center;gap:10px;margin:6px 0">
           <div style="flex:1;min-width:0">
-            <span class="routeno" style="font-size:20px">${esc(r1.route)}</span>${coChips(r1.cos)}
+            <span class="routeno" style="font-size:20px">${esc(r1.route)}</span>${tramOrCoChips(r1)}
             <div class="bold small">${esc(r1.origTc)} → ${esc(r1.destTc)}</div>
           </div>
           <button type="button" class="btn2" id="c-leg1-clear">更改</button>
@@ -566,12 +586,12 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       ` : `
         <div class="searchrow" style="margin:8px 0 0">${searchFieldHtml("c-leg1-q", "輸入第 1 程路線（例如 89C、43X）", cp.leg1Query, "搜尋第 1 程路線")}${keypadToggleBtnHtml("c-leg1-kp-btn", cp.keypadField === "leg1", "第 1 程路線鍵盤")}</div>
         <div id="c-leg1-kp-zone"></div>
-        <div id="c-leg1-list" class="picklist">${leg1Hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("")}</div>
+        <div id="c-leg1-list" class="picklist">${leg1Hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${tramOrCoChips(x)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("")}</div>
       `}
     </div>
 
     ${r1 && cp.leg1BoardSeq ? `<div class="card">
-      <div class="dim small bold">2. 轉車站 1（${esc(r1.route)} 沿途落車轉乘）</div>
+      <div class="dim small bold">2. 轉車站 1（${esc(routeShortLabel(r1))} 沿途落車轉乘）</div>
       ${ic1Cands.hubs.length ? `<div class="chips" style="margin:8px 0 4px">${ic1Cands.hubs.slice(0, 6).map((h) => `<button type="button" class="chip" data-pickic1="${h.groupIdx}" style="${cp.interchange1GroupIdx === h.groupIdx ? "border-color:var(--accent);color:var(--accent)" : ""}">${esc(h.nameTc)}</button>`).join("")}</div>` : ""}
       <select id="c-ic1" class="fullselect" aria-label="選擇轉車站 1">
         <option value="">— 請選擇轉車站 —</option>
@@ -608,7 +628,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       ${leg3Routes.length < MAX_CUSTOM_LEG_ROUTES ? `
         <div class="searchrow" style="margin:8px 0 4px">${searchFieldHtml("c-leg3-q", "打第 3 程路線或目的地", cp.leg3Query, "搜尋第 3 程路線")}${keypadToggleBtnHtml("c-leg3-kp-btn", cp.keypadField === "leg3", "第 3 程路線鍵盤")}</div>
         <div id="c-leg3-kp-zone"></div>
-        <div id="c-leg3-list">${connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [...leg1AllRouteNos, ...leg2Routes.map((x) => x.route)], cp.leg3Query, 3)}</div>
+        <div id="c-leg3-list">${connectingPickerListHtml(cp.interchange2GroupIdx, cp.leg3RouteIdxs, [...leg1AllRouteNos, ...leg2Routes.map(routeExcludeToken)], cp.leg3Query, 3)}</div>
       ` : `<p class="dim small" style="margin:6px 0 0">已揀滿 ${MAX_CUSTOM_LEG_ROUTES} 條候選路線；點標籤可移除。</p>`}
     </div>` : ""}
 
@@ -706,7 +726,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       const zone = document.getElementById("c-leg1-list");
       if (zone) {
         const hits = val.trim() ? searchRoutes(val).slice(0, 12) : [];
-        zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${coChips(x.cos)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
+        zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${tramOrCoChips(x)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
         bindLeg1Buttons();
       }
       renderLeg1Keypad();
@@ -891,7 +911,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   $app.querySelectorAll("[data-pickic2]").forEach((b) => b.addEventListener("click", () => setIc2(+b.dataset.pickic2)));
   document.getElementById("c-ic2")?.addEventListener("change", (e) => setIc2(e.target.value ? +e.target.value : null));
 
-  const leg3Excl = [...leg1AllRouteNos, ...leg2Routes.map((x) => x.route)];
+  const leg3Excl = [...leg1AllRouteNos, ...leg2Routes.map(routeExcludeToken)];
   const leg3RouteNos = cp.useLeg3 && cp.interchange2GroupIdx != null
     ? connectingRoutesAtGroup(cp.interchange2GroupIdx, leg3Excl).map((x) => x.r.routeUp)
     : null;

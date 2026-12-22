@@ -211,11 +211,12 @@ function paintAlightTracking($app, r) {
 
 function alightRouteCardHtml(x) {
   const rs = routeAlightStatus(x);
+  const badge = x.co === "TRAM" ? `<span class="co co-TRAM">${x.bound === "E" ? "東行" : "西行"}</span>` : coChips(x.cos);
   if (!rs.active) {
     const svc = serviceHoursSummary(x.services);
-    return `<button type="button" class="card tapblock" disabled aria-disabled="true" style="opacity:.5;cursor:not-allowed"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${coChips(x.cos)}<span class="dim small" style="display:block;margin-top:3px">${esc(rs.reason)}${svc ? `（${esc(svc)}）` : ""} · 暫不可設提醒</span></button>`;
+    return `<button type="button" class="card tapblock" disabled aria-disabled="true" style="opacity:.5;cursor:not-allowed"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${badge}<span class="dim small" style="display:block;margin-top:3px">${esc(rs.reason)}${svc ? `（${esc(svc)}）` : ""} · 暫不可設提醒</span></button>`;
   }
-  return `<button type="button" class="card tapblock" data-alightroute="${x.idx}" aria-label="選擇路線 ${esc(x.route)} 往 ${esc(x.destTc)}" style="${state.alightRouteIdx === x.idx ? "border:2px solid var(--accent)" : ""}"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${coChips(x.cos)}</button>`;
+  return `<button type="button" class="card tapblock" data-alightroute="${x.idx}" aria-label="選擇路線 ${esc(x.route)} 往 ${esc(x.destTc)}" style="${state.alightRouteIdx === x.idx ? "border:2px solid var(--accent)" : ""}"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${badge}</button>`;
 }
 
 export function renderAlight($app) {
@@ -245,8 +246,8 @@ export function renderAlight($app) {
         <button class="btn" id="alightresume" aria-label="繼續提醒（重新開啟 GPS）" style="justify-content:center">▶ 繼續提醒</button>
         <button class="btn2" id="alightclear" aria-label="停止落車提醒">⏹ 停止提醒</button>
       </div></div>` : ""}
-    <div style="margin:14px 0"><label class="dim small bold" for="alight-q">1. 揀路線（打路線編號）</label>
-      <div class="searchrow">${searchFieldHtml("alight-q", "例如 43X、85K、K51", state.alightQuery, "搜尋落車提醒路線")}${keypadToggleBtnHtml("alight-kp-btn", state.alightKeypadOpen, "落車提醒路線鍵盤")}</div>
+    <div style="margin:14px 0"><label class="dim small bold" for="alight-q">1. 揀路線（打路線編號或「電車」）</label>
+      <div class="searchrow">${searchFieldHtml("alight-q", "例如 43X、K51、電車", state.alightQuery, "搜尋落車提醒路線")}${keypadToggleBtnHtml("alight-kp-btn", state.alightKeypadOpen, "落車提醒路線鍵盤")}</div>
       <div id="alight-kp-zone"></div>
       <div id="alightroutes">${hits.map(alightRouteCardHtml).join("")}</div>
     </div>

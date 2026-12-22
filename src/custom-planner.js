@@ -101,7 +101,7 @@ export function connectingRoutesAtGroup(groupIdx, excludeRouteNos = [], query = 
   const collectFromGroup = (tg, walkM) => {
     for (const [routeIdx, info] of groupRoutes[tg.idx].entries()) {
       const r = ROUTES[routeIdx];
-      if (excluded.has(r.routeUp)) continue;
+      if (r.co === "TRAM" ? excluded.has(r.key.toUpperCase()) : excluded.has(r.routeUp)) continue;
       if (r.stopIdxs.length > 1 && info.seq >= effTotalStops(r) && info.seq > 1) continue;
       const k = `${r.co}|${r.route}|${flat(r.destTc.replace(/[(（]循環線[)）]$/, ""))}`;
       const prev = byKey.get(k);
@@ -134,7 +134,7 @@ export function connectingRoutesAtGroup(groupIdx, excludeRouteNos = [], query = 
     const filtered = [];
     for (const item of list) {
       const r = item.r;
-      if (r.routeUp === qUp || r.routeUp.startsWith(qUp)) {
+      if (r.routeUp === qUp || r.routeUp.startsWith(qUp) || (r.co === "TRAM" && /^(TRAM|叮叮|電車)/i.test(qUp))) {
         filtered.push({ ...item, matchRank: r.routeUp === qUp ? 0 : 1, viaTc: null });
         continue;
       }
@@ -192,7 +192,7 @@ export function downstreamGroupsForRoutes(routeIdxs, boardGroupIdx) {
         };
         byGroup.set(g.idx, entry);
       }
-      entry.routeNos.push(r.route);
+      entry.routeNos.push(r.co === "TRAM" ? `電車(往${r.destTc})` : r.route);
       entry.routeIdxs.push(r.idx);
       entry.minOrder = Math.min(entry.minOrder, i - bInfo.seq);
     }
@@ -583,7 +583,7 @@ export async function computeCustomTransfer(cfg) {
           : null;
         const totalFare = bbiAdult ? bbiAdult.netTotal : totalFareRaw;
         const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
-        const sameGroupCo = curR1.co === s2.r.co || (["KMB", "LWB"].includes(curR1.co) && ["KMB", "LWB"].includes(s2.r.co));
+        const sameGroupCo = curR1.co !== "TRAM" && (curR1.co === s2.r.co || (["KMB", "LWB"].includes(curR1.co) && ["KMB", "LWB"].includes(s2.r.co)));
         options.push({
           leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, fare: fare2, alightSeq: s2.alightFinal?.seq || null },
           leg3: null,
@@ -627,7 +627,7 @@ export async function computeCustomTransfer(cfg) {
           const totalFare = bbiAdult ? bbiAdult.netTotal : totalFareRaw;
           const totalMin = arrFinal ? Math.round((arrFinal.getTime() - d1.dep.getTime()) / 60000) : null;
           const cos = [curR1.co, s2.r.co, s3.r.co];
-          const sameGroupCo = cos.some((c, idx) => idx > 0 && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
+          const sameGroupCo = cos.some((c, idx) => idx > 0 && c !== "TRAM" && (c === cos[idx - 1] || (["KMB", "LWB"].includes(c) && ["KMB", "LWB"].includes(cos[idx - 1]))));
           options.push({
             leg2: { r: s2.r, dep: dep2.dep, basis: dep2.basis, rmk: dep2.rmk, isLast: Boolean(dep2.isLast), backup: backup2, waitMin: wait1Min, walkM: s2.board.walkM, walkMin: walk1Min, tight: wait1Min < 3, rideMin: ride2, arr: arr2, fare: fare2, alightSeq: s2.alightAtIc2.seq },
             leg3: { r: s3.r, dep: dep3.dep, basis: dep3.basis, rmk: dep3.rmk, isLast: Boolean(dep3.isLast), backup: backup3, waitMin: wait2Min, walkM: s3.board.walkM, walkMin: walk2Min, tight: wait2Min < 3, rideMin: ride3, fare: fare3, alightSeq: s3.alightFinal?.seq || null },

@@ -9,6 +9,10 @@ export const state = {
   keyboardOpen: false,
 
   // Search tab state
+  searchSubMode: null, // null (auto: fav if any saved, else bus) | "fav" | "bus" | "tram"
+  tramDir: "E", // E | W
+  tramStopQuery: "",
+  tramNearbyOpen: false,
   routeQuery: "",
   routeLimit: 30,
   routeStopLimit: 15,
