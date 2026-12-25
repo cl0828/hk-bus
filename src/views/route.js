@@ -19,10 +19,10 @@ import { addLocListener, drawMap, getLocStatus, getUserLoc, startLocWatch } from
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { roadGeometry } from "../routing.js";
 import { bindRouteCards } from "../search.js";
-import { isStopServiceEnded, lastEtaHtml, serviceHoursSummary, serviceLabel } from "../services.js";
+import { isStopServiceEnded, lastEtaHtml, serviceHoursSummary, serviceLabel, tramRouteServiceStatus } from "../services.js";
 import { goBack, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { displayStopIdxs, findNearestRouteStop, findReverseRoute, getRouteCumDist, store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, freshEtas, haversineM, isArrivingEta, specialLabel } from "../utils.js";
+import { clockOf, coChips, countdownText, esc, fmtMin, freshEtas, haversineM, isArrivingEta, specialLabel } from "../utils.js";
 import { fetchTrafficNews, trafficForStops, trafficHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
@@ -116,7 +116,7 @@ export function estimateRouteRideMin(r, onSeq, offSeq) {
   return Math.max(1, Math.round((segDist / 340) + (offSeq - onSeq) * 0.6));
 }
 
-function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq) {
+function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq, tramSt) {
   const seq = r.stopIdxs.indexOf(si, di) + 1;
   const s = store.STOPS[si];
   const isTerminusStop = displayIdxs.length > 1 && di === displayIdxs.length - 1;
@@ -126,14 +126,20 @@ function drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, rel
   const entry = etaResult?.bySeq.get(seq);
   const etas = susp.has(seq) ? [] : freshEtas(entry?.etas || [], nowMs);
   const first = etas[0];
+  const tramDoneHere = r.src === "tram" && tramSt?.state === "in_transit"
+    && etaResult?.state === "ok" && !etaResult.streaming
+    && ((firstLiveSeq == null && !etaResult.partial) || (firstLiveSeq != null && seq < firstLiveSeq));
+  const tramEndedLabel = tramSt?.firstMin != null ? `尾班車已過（頭班 ${fmtMin(tramSt.firstMin)}）` : "尾班車已過";
   const longRemark = !first && etaResult?.state === "ok"
-    ? (entry?.remark || (isTerminusStop ? null : serviceLabel(r)))
+    ? (entry?.remark || (isTerminusStop ? null : (tramDoneHere ? tramEndedLabel : serviceLabel(r, undefined, seq))))
     : null;
 
   const stop1Passed = LAST_BUS_PASSED_RE.test(etaResult?.bySeq.get(1)?.remark || "");
   const lastBusPassed = !first && (
     (etaResult?.state === "ok" && (
       LAST_BUS_PASSED_RE.test(entry?.remark || "")
+      || LAST_BUS_PASSED_RE.test(longRemark || "")
+      || tramDoneHere
       || (stop1Passed && firstLiveSeq != null && seq < firstLiveSeq)
       || (firstLiveSeq == null && isStopServiceEnded(r, seq))
     ))
@@ -187,9 +193,10 @@ function drawStopList(r, etaResult, highlightSeq, notices) {
       }
     }
   }
+  const tramSt = r.src === "tram" ? tramRouteServiceStatus(r) : null;
   list.innerHTML = displayIdxs.map((si, di) => {
     try {
-      return drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq);
+      return drawStopCard(r, si, di, displayIdxs, etaResult, highlightSeq, susp, reloc, marks, nowMs, firstLiveSeq, tramSt);
     } catch (err) {
       console.error(err);
       const s = store.STOPS[si];
@@ -388,10 +395,18 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
     const nowMs = Date.now();
     const anyLive = etaRes?.state === "ok" && [...etaRes.bySeq.values()].some((v) => freshEtas(v?.etas || [], nowMs).length > 0);
     const stop1Passed = LAST_BUS_PASSED_RE.test(etaRes?.bySeq?.get(1)?.remark || "");
-    const ended = !anyLive && (stop1Passed || isStopServiceEnded(r, 1));
+    const tramSt = r.src === "tram" ? tramRouteServiceStatus(r) : null;
+    const tramLiveEnded = r.src === "tram" && etaRes?.state === "ok" && !etaRes.partial && !etaRes.streaming
+      && !anyLive && (tramSt?.state === "in_transit" || tramSt?.state === "ended");
+    const ended = !anyLive && (stop1Passed || tramLiveEnded || isStopServiceEnded(r, 1));
     if (!ended) { zone.innerHTML = ""; return; }
     const alts = findOvernightAlternatives(r, 4);
-    if (!alts.length) { zone.innerHTML = ""; return; }
+    if (!alts.length) {
+      zone.innerHTML = tramLiveEnded
+        ? `<div class="nightbox" id="nightalts"><div class="bold small" style="color:#a5b4fc">🌙 此方向已無行駛中班次（可點按任何車站查看經過該站的其他方向電車）</div></div>`
+        : "";
+      return;
+    }
     zone.innerHTML = `<div class="nightbox" id="nightalts">
       <div class="bold small" style="color:#a5b4fc;margin-bottom:6px">🌙 尾班車已過 · 同走廊通宵路線建議</div>
       <div style="display:flex;flex-direction:column;gap:6px">

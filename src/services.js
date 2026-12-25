@@ -172,9 +172,14 @@ export function serviceHoursSummary(services) {
 }
 
 // Evaluate a Tram (or single-span) route's current operating status for the Last-Tram banner & card pills:
-// returns { state: "running" | "closing" | "ended" | "not_started", firstMin, lastMin, minsLeft }
+// Accounts for r.journeyMin after terminus lastMin so routes whose final tram is still serving
+// intermediate stops are shown as "in_transit" (尾班行駛中) instead of misleadingly marked "ended".
+// returns { state: "running" | "closing" | "in_transit" | "ended" | "not_started", firstMin, lastMin, finishMin, minsLeft }
 export function tramRouteServiceStatus(r, nowParts = hktNow(), closingWindowMin = 45) {
-  if (!r || !r.services?.length) return { state: "running", firstMin: null, lastMin: null, minsLeft: null };
+  if (!r || !r.services?.length) {
+    return { state: "running", firstMin: null, lastMin: null, finishMin: null, minsLeft: null };
+  }
+  const rideSpan = r.journeyMin != null && r.journeyMin > 0 ? r.journeyMin : 45;
   const mins = nowParts.minutes;
   // After-midnight tail (00:00–04:29) belongs to previous service day (e.g. 24:06 = 1446, 24:45 = 1485)
   if (mins < 270) {
@@ -183,35 +188,55 @@ export function tramRouteServiceStatus(r, nowParts = hktNow(), closingWindowMin 
     const svcs = ySvcs.length ? ySvcs : r.services;
     const firstMin = Math.min(...svcs.map((s) => s.first));
     const lastMin = Math.max(...svcs.map((s) => s.specialLast ?? s.last));
+    const finishMin = lastMin + rideSpan;
     const curMin = mins + 1440;
-    if (lastMin > 1440 && curMin <= lastMin) {
+    if (curMin <= lastMin) {
       const minsLeft = lastMin - curMin;
-      return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, minsLeft };
+      return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, finishMin, minsLeft };
     }
-    return { state: "ended", firstMin, lastMin, minsLeft: 0 };
+    if (curMin <= finishMin) {
+      return { state: "in_transit", firstMin, lastMin, finishMin, minsLeft: finishMin - curMin };
+    }
+    return { state: "ended", firstMin, lastMin, finishMin, minsLeft: 0 };
   }
   const todays = serviceOn(r, nowParts.serviceDay);
   const svcs = todays.length ? todays : r.services;
   const firstMin = Math.min(...svcs.map((s) => s.first));
   const lastMin = Math.max(...svcs.map((s) => s.specialLast ?? s.last));
-  if (mins < firstMin) return { state: "not_started", firstMin, lastMin, minsLeft: null };
-  if (mins > lastMin) return { state: "ended", firstMin, lastMin, minsLeft: 0 };
+  const finishMin = lastMin + rideSpan;
+  if (mins < firstMin) return { state: "not_started", firstMin, lastMin, finishMin, minsLeft: null };
+  if (mins > finishMin) return { state: "ended", firstMin, lastMin, finishMin, minsLeft: 0 };
+  if (mins > lastMin) return { state: "in_transit", firstMin, lastMin, finishMin, minsLeft: finishMin - mins };
   const minsLeft = lastMin - mins;
-  return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, minsLeft };
+  return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, finishMin, minsLeft };
 }
 
-export function serviceLabel(r, nowParts = hktNow()) {
+export function serviceLabel(r, nowParts = hktNow(), seq = null) {
   if (r.services.length === 0) return r.specialNoteTc || "暫無班次資料";
+  const total = r.stopIdxs?.length || 1;
+  const offsetMin = seq != null
+    ? (total > 1 && r.journeyMin != null && seq > 1
+        ? Math.round((r.journeyMin * (seq - 1)) / (total - 1))
+        : Math.max(0, (seq - 1) * 2))
+    : (r.journeyMin != null && r.journeyMin > 0 ? r.journeyMin : 30);
+  const bufferMin = 25;
+  const yDay = HK_HOLIDAYS.has(nowParts.ymd) ? 6 : (nowParts.weekdayMon0 + 6) % 7;
+  const yInTransit = r.services.some(
+    (s) => s.days[yDay] === "1" && (s.specialLast ?? s.last) + offsetMin + bufferMin >= nowParts.minutes + 1440,
+  );
+  if (yInTransit) return "暫無班次資料";
+
   const todays = serviceOn(r, nowParts.serviceDay);
-  if (!todays.length) {
-    const yDay = HK_HOLIDAYS.has(nowParts.ymd) ? 6 : (nowParts.weekdayMon0 + 6) % 7;
-    const ySvc = r.services.filter((s) => s.days[yDay] === "1" && (s.specialLast ?? s.last) > 1440 && nowParts.minutes + 1440 <= (s.specialLast ?? s.last));
-    return ySvc.length ? "暫無班次資料" : "今日不設服務";
-  }
+  if (!todays.length) return "今日不設服務";
   const first = Math.min(...todays.map((s) => s.first));
   const last = Math.max(...todays.map((s) => s.specialLast ?? s.last));
-  if (nowParts.minutes < first - 30) return "稍後開出";
-  if (nowParts.minutes > last + 30 && last <= 1440) return "尾班車已過";
+  if (nowParts.minutes < first + offsetMin - 30) {
+    if (nowParts.minutes < 270 && first - nowParts.minutes > 60) {
+      return `尾班車已過（頭班 ${fmtMin(first)}）`;
+    }
+    return "稍後開出";
+  }
+  if (nowParts.minutes > last + offsetMin + bufferMin && last <= 1440) return "尾班車已過";
   return "暫無班次資料";
 }
 

@@ -48,7 +48,7 @@ function boardRowHtml(row, viaTc, g) {
   const diversion = notices.find((n) => n.kind === "diversion" && n.status === "active");
   const fresh = freshEtas(row.eta.etas, nowMs);
   const first = susp ? null : fresh[0];
-  const longLabel = !first && !susp && row.eta.ok ? (row.eta.remarks[0] || serviceLabel(r)) : null;
+  const longLabel = !first && !susp && row.eta.ok ? (row.eta.remarks[0] || serviceLabel(r, undefined, row.seq)) : null;
   const fare = boardingFare(r, row.seq);
   const fareIsFull = fare == null && r.fare != null && r.fare > 0;
   const fareVal = fare != null && fare > 0 ? fare : r.fare != null && r.fare > 0 ? r.fare : null;

@@ -1,8 +1,8 @@
 import { STALE_ETA_KEY, TRAM_ETA_PROXY_URL } from "./constants.js";
-import { annotateFirstLast, firstLastBadges } from "./services.js";
+import { annotateFirstLast, firstLastBadges, tramRouteServiceStatus } from "./services.js";
 import { lsGet, lsSet } from "./storage.js";
 import { store } from "./store.js";
-import { clockOf, createLruMap, esc, fetchJson, flat, freshEtas, isArrivingEta, mapLimit } from "./utils.js";
+import { clockOf, createLruMap, esc, fetchJson, flat, freshEtas, hktParts, isArrivingEta, mapLimit } from "./utils.js";
 
 const etaFresh = (iso) => {
   const t = Date.parse(iso);
@@ -202,6 +202,15 @@ const TRAM_DEST_CODES = {
   "石塘咀": ["WST"],
 };
 
+const TRAM_ROUTE_CODE_BY_SVC = {
+  1: "R1_WKT_to_WM",
+  2: "R2_SKT_to_HVT",
+  3: "R5_HVT_to_KTT",
+  4: "R4_CBT_to_WST",
+  5: "R3_NPT_to_WST",
+  6: "R6_SKT_to_KTT",
+};
+
 // Parse HK Tramways `/api/v1/tram-eta/{stopId}/{direction}` JSON payload (pure, unit-testable)
 export function parseTramStopEtas(raw, nowMs = Date.now()) {
   const list = raw?.data?.etas;
@@ -211,6 +220,7 @@ export function parseTramStopEtas(raw, nowMs = Date.now()) {
   for (const item of list) {
     const destCode = String(item?.destination_code || "").trim().toUpperCase();
     const etaType = String(item?.eta_type || "").trim().toUpperCase();
+    const routeCode = String(item?.debug?.route_code || "").trim();
     const arrMin = parseInt(item?.arriving_in, 10);
     let iso = parseNlbEtaTime(item?.estimated_arrival_time);
     if (!iso && Number.isFinite(arrMin) && arrMin >= 0) {
@@ -222,10 +232,119 @@ export function parseTramStopEtas(raw, nowMs = Date.now()) {
     if (etaType === "SCHEDULED" && t > maxFutureMs) continue;
     if (t > nowMs + 150 * 60000) continue;
     const rmk = etaType === "SCHEDULED" ? "預定班次" : "";
-    out.push({ eta: iso, rmk, destCode, etaType });
+    out.push({ eta: iso, rmk, destCode, etaType, routeCode });
   }
   out.sort((a, b) => a.eta.localeCompare(b.eta));
   return out;
+}
+
+// Filter parsed HK Tramways stop ETAs for a specific tram route (pure, unit-testable):
+// 1. Drops SCHEDULED entries once the route's terminus has dispatched its last tram ("in_transit" / "ended")
+//    or before first tram ("not_started"), protecting against HK Tramways' API ghost-scheduled bug
+//    (e.g. 07E–19E rolling +1 min SCHEDULED SKT entries after midnight when 堅尼地城→筲箕灣 ended at 19:00).
+// 2. Includes live GPS-tracked ACTUAL depot pull-in trams (WD 屈地街車廠 westbound passing Western Market /
+//    Shek Tong Tsui; ED 西灣河車廠 eastbound passing Causeway Bay / North Point) on non-ended routes so
+//    late-night last trams returning to depot still display live ETAs with a clear depot destination note.
+// 3. Keeps real GPS-tracked ACTUAL trams on shared corridors and labels their true origin if the viewed
+//    route itself has ended (e.g. 上環(西港城)→筲箕灣 ACTUAL trams shown on 21E–101E).
+export function filterTramEtasForRoute(all, r, nowParts) {
+  if (!Array.isArray(all) || !all.length) return [];
+  const wanted = TRAM_DEST_CODES[r.destTc];
+  const st = tramRouteServiceStatus(r, nowParts);
+  const acceptWd = st.state !== "ended" && r.bound === "W" && (r.destTc === "上環(西港城)" || r.destTc === "石塘咀");
+  const acceptEd = st.state !== "ended" && r.bound === "E" && (
+    r.destTc === "銅鑼灣" || r.destTc === "北角" || (r.destTc === "筲箕灣" && (st.state === "closing" || st.state === "in_transit"))
+  );
+  let rows = wanted
+    ? all.filter((e) => wanted.includes(e.destCode)
+        || (acceptWd && e.etaType === "ACTUAL" && e.destCode === "WD")
+        || (acceptEd && e.etaType === "ACTUAL" && e.destCode === "ED"))
+    : all;
+  const expectedRc = TRAM_ROUTE_CODE_BY_SVC[r.serviceType] || "";
+  if (st.state === "ended") {
+    // Ended route: drop SCHEDULED ghosts AND trams belonging to OTHER active routes sharing the same
+    // destination (e.g. R1 上環(西港城)→筲箕灣 on ended R6 堅尼地城→筲箕灣, or R5 跑馬地→堅尼地城 on ended
+    // R6 筲箕灣→堅尼地城), while still allowing genuine ACTUAL trams of THIS route (e.g. delayed/special service).
+    rows = rows.filter((e) => e.etaType !== "SCHEDULED" && (!expectedRc || !e.routeCode || e.routeCode === expectedRc));
+  } else if (st.state === "in_transit") {
+    rows = rows.filter((e) => e.etaType !== "SCHEDULED");
+  } else if (st.state === "not_started" && st.firstMin != null) {
+    rows = rows.filter((e) => {
+      if (e.etaType !== "SCHEDULED") return true;
+      const ep = hktParts(Date.parse(e.eta));
+      return ep.minutes >= st.firstMin - 5;
+    });
+  }
+  return rows.map((e) => {
+    let rmk = e.rmk || "";
+    if (e.destCode === "WD") {
+      const note = r.destTc === "上環(西港城)" ? "往屈地街車廠（經上環）" : "往屈地街車廠（回廠車）";
+      rmk = rmk ? `${rmk} · ${note}` : note;
+    } else if (e.destCode === "ED") {
+      const note = r.destTc === "筲箕灣" ? "只往西灣河車廠（不入筲箕灣總站）" : `往西灣河車廠（經${r.destTc}）`;
+      rmk = rmk ? `${rmk} · ${note}` : note;
+    }
+    return { eta: e.eta, rmk };
+  });
+}
+
+// Reconcile a Tram route's timetable status against live penultimate-stop ETAs (pure, unit-testable):
+// • Prevents prematurely marking a delayed last tram "今日已收車" (e.g. 上環→筲箕灣 still running at 01:15 past 01:14 finish).
+// • Prevents keeping an early-finished last tram stuck on "尾班行駛中" when 0 live trams remain on the track.
+export function resolveTramLiveStatus(r, st, penEtas, nowParts) {
+  if (!r || !st || !Array.isArray(penEtas)) return st;
+  const curMin = nowParts.minutes < 270 ? nowParts.minutes + 1440 : nowParts.minutes;
+  const expectedRc = TRAM_ROUTE_CODE_BY_SVC[r.serviceType] || "";
+  const wanted = TRAM_DEST_CODES[r.destTc];
+  const acceptWd = r.bound === "W" && (r.destTc === "上環(西港城)" || r.destTc === "石塘咀");
+  const acceptEd = r.bound === "E" && (r.destTc === "銅鑼灣" || r.destTc === "北角" || r.destTc === "筲箕灣");
+  const hasLiveActual = penEtas.some((e) => {
+    if (e.etaType !== "ACTUAL") return false;
+    if (wanted && wanted.includes(e.destCode) && (!expectedRc || !e.routeCode || e.routeCode === expectedRc)) return true;
+    if (st.state === "in_transit" && acceptWd && e.destCode === "WD") return true;
+    if (st.state === "in_transit" && acceptEd && e.destCode === "ED") return true;
+    return false;
+  });
+  if (st.state === "ended" && hasLiveActual && st.finishMin != null && curMin <= st.finishMin + 45) {
+    return { ...st, state: "in_transit", liveVerified: true };
+  }
+  if (st.state === "in_transit" && !hasLiveActual && st.lastMin != null && curMin >= st.lastMin + 15) {
+    return { ...st, state: "ended", minsLeft: 0, liveVerified: true };
+  }
+  return { ...st, liveVerified: true };
+}
+
+// Live ground-truth probe for Tram routes currently in their late-night in_transit / post-finish window.
+// Makes zero network calls during daytime; during late night deduplicates to ~2-5 tiny penultimate-stop calls.
+export async function probeTramLiveStatuses(tramRoutes, nowParts) {
+  const overrides = new Map();
+  if (!TRAM_ETA_PROXY_URL || !Array.isArray(tramRoutes) || !tramRoutes.length) return overrides;
+  const curMin = nowParts.minutes < 270 ? nowParts.minutes + 1440 : nowParts.minutes;
+  const need = [];
+  const uniqueStops = new Map();
+  for (const { r, st } of tramRoutes) {
+    if (!r?.stopIdxs || r.stopIdxs.length < 2) continue;
+    const inLateWindow = st.state === "in_transit"
+      || (st.state === "ended" && st.finishMin != null && curMin <= st.finishMin + 45);
+    if (!inLateWindow) continue;
+    const pen = store.STOPS[r.stopIdxs[r.stopIdxs.length - 2]];
+    if (!pen?.stopId) continue;
+    const key = `${pen.stopId}|${r.bound}`;
+    need.push({ r, st, key });
+    if (!uniqueStops.has(key)) uniqueStops.set(key, { stopId: pen.stopId, bound: r.bound });
+  }
+  if (!uniqueStops.size) return overrides;
+  const fetched = new Map();
+  await Promise.all([...uniqueStops.entries()].map(async ([key, { stopId, bound }]) => {
+    const etas = await tramStopEta(stopId, bound);
+    if (Array.isArray(etas)) fetched.set(key, etas);
+  }));
+  for (const { r, st, key } of need) {
+    const etas = fetched.get(key);
+    if (!etas) continue;
+    overrides.set(r.key, resolveTramLiveStatus(r, st, etas, nowParts));
+  }
+  return overrides;
 }
 
 export function tramStopEta(stopId, bound) {
@@ -276,14 +395,8 @@ export async function liveEtasAtStop(r, stop) {
     if (r.src === "tram") {
       const all = await tramStopEta(stop.stopId, r.bound);
       if (!all) return fallbackStale();
-      const wanted = TRAM_DEST_CODES[r.destTc];
-      const rows = wanted
-        ? all.filter((e) => wanted.includes(e.destCode))
-        : all;
-      return finishOk(
-        freshEtas(rows.map((e) => ({ eta: e.eta, rmk: e.rmk })), Date.now()),
-        [],
-      );
+      const rows = filterTramEtasForRoute(all, r);
+      return finishOk(freshEtas(rows, Date.now()), []);
     }
     if (r.src === "mtrb") {
       const sched = await mtrBusSchedule(r.route);
