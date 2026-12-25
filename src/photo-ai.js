@@ -1,21 +1,38 @@
-// Optional BYOK AI Bus-Stop Sign Recognition via OpenRouter free vision models.
-// User API key stays strictly in device localStorage; photos are resized via canvas (EXIF/GPS stripped).
+// Optional BYOK AI Bus-Stop Sign Recognition via free HK-accessible vision APIs:
+//   1) Mistral AI (Experiment free tier: mistral-small-latest / pixtral-12b-2409 — dedicated 1 req/s quota, CORS: *)
+//   2) OpenRouter (:free vision-only models — zero credit card, automatic fallback)
+// User API keys stay strictly in device localStorage; photos are resized via canvas (EXIF/GPS stripped).
 
 import { lsGet, lsSet } from "./storage.js";
 
 export const AI_KEY_STORAGE = "hkbus-openrouter-key";
+export const MISTRAL_KEY_STORAGE = "hkbus-mistral-key";
+export const AI_PROVIDER_STORAGE = "hkbus-ai-provider";
+
 export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 export const OPENROUTER_AUTH_URL = "https://openrouter.ai/api/v1/auth/key";
+// Strictly vision-capable :free models only (OpenRouter enforces models.length <= 3; avoids text-only openrouter/free router).
 export const OPENROUTER_FREE_MODELS = [
+  "google/gemma-4-31b-it:free",
+  "particle-ai/particle-1:free",
   "google/gemma-4-26b-a4b-it:free",
-  "nvidia/nemotron-3.5-super-vl:free",
-  "openrouter/free",
 ];
 export const OPENROUTER_FREE_MODEL = OPENROUTER_FREE_MODELS[0];
 export const OPENROUTER_RETRY_MODELS = [
-  "openrouter/free",
-  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+  "nvidia/nemotron-3.5-super-vl:free",
 ];
+
+export const MISTRAL_API_URL = "https://api.mistral.ai/v1/chat/completions";
+export const MISTRAL_MODELS_URL = "https://api.mistral.ai/v1/models";
+export const MISTRAL_VISION_MODELS = [
+  "mistral-small-latest",
+  "pixtral-12b-2409",
+];
+
+export const AI_PROVIDER_LABEL = {
+  mistral: "Mistral AI",
+  openrouter: "OpenRouter",
+};
 
 const SIGN_PROMPT = [
   "You are reading a Hong Kong bus stop sign photo.",
@@ -26,26 +43,84 @@ const SIGN_PROMPT = [
   "Rules: list every route number visible on the bus stop sign in uppercase; leave unknown fields empty; never invent routes or stop names not clearly visible.",
 ].join(" ");
 
-export function getAiApiKey() {
-  return String(lsGet(AI_KEY_STORAGE) || "").trim();
+export function normalizeAiProvider(p) {
+  return p === "openrouter" ? "openrouter" : "mistral";
 }
 
-export function hasAiApiKey() {
-  return getAiApiKey().length >= 12;
+export function detectKeyProvider(key, fallback = "mistral") {
+  const s = String(key || "").trim();
+  if (/^sk-or-/i.test(s)) return "openrouter";
+  return normalizeAiProvider(fallback);
 }
 
-export function saveAiApiKey(key) {
+export function getProviderApiKey(provider) {
+  const k = normalizeAiProvider(provider) === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
+  return String(lsGet(k) || "").trim();
+}
+
+export function saveProviderApiKey(provider, key) {
+  const p = normalizeAiProvider(provider);
+  const storageKey = p === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
   const clean = String(key || "").trim();
   if (!clean) {
-    clearAiApiKey();
+    clearProviderApiKey(p);
     return "";
   }
-  lsSet(AI_KEY_STORAGE, clean);
+  lsSet(storageKey, clean);
   return clean;
 }
 
+export function clearProviderApiKey(provider) {
+  const storageKey = normalizeAiProvider(provider) === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
+  try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
+}
+
+export function getAiProvider() {
+  const stored = lsGet(AI_PROVIDER_STORAGE);
+  if (stored === "mistral" || stored === "openrouter") return stored;
+  if (getProviderApiKey("mistral").length >= 12) return "mistral";
+  if (getProviderApiKey("openrouter").length >= 12) return "openrouter";
+  return "mistral";
+}
+
+export function setAiProvider(provider) {
+  const p = normalizeAiProvider(provider);
+  lsSet(AI_PROVIDER_STORAGE, p);
+  return p;
+}
+
+// Legacy OpenRouter key helpers kept 100% backwards-compatible
+export function getAiApiKey() {
+  return getProviderApiKey("openrouter");
+}
+
+export function hasAiApiKey() {
+  return getProviderApiKey("openrouter").length >= 12;
+}
+
+export function hasAnyAiApiKey() {
+  return getProviderApiKey("mistral").length >= 12 || getProviderApiKey("openrouter").length >= 12;
+}
+
+export function activeAiProvider() {
+  const pref = getAiProvider();
+  if (getProviderApiKey(pref).length >= 12) return pref;
+  const alt = pref === "mistral" ? "openrouter" : "mistral";
+  if (getProviderApiKey(alt).length >= 12) return alt;
+  return null;
+}
+
+export function activeAiProviderLabel() {
+  const p = activeAiProvider();
+  return p ? AI_PROVIDER_LABEL[p] : "";
+}
+
+export function saveAiApiKey(key) {
+  return saveProviderApiKey("openrouter", key);
+}
+
 export function clearAiApiKey() {
-  try { localStorage.removeItem(AI_KEY_STORAGE); } catch { /* ignore */ }
+  clearProviderApiKey("openrouter");
 }
 
 // Redraws onto a fresh canvas (automatically stripping EXIF/GPS metadata) and compresses to ~60-85 KB JPEG.
@@ -114,7 +189,7 @@ export function aiEvidenceToText(parsed) {
 
 export async function testOpenRouterKey(apiKey) {
   const key = String(apiKey || "").trim();
-  if (!key) return { ok: false, reason: "請先輸入 API Key" };
+  if (!key) return { ok: false, reason: "請先輸入 OpenRouter API Key" };
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 8000);
   try {
@@ -123,9 +198,9 @@ export async function testOpenRouterKey(apiKey) {
       headers: { Authorization: `Bearer ${key}` },
       signal: ctrl.signal,
     });
-    if (res.status === 401 || res.status === 403) return { ok: false, reason: "API Key 無效或已停用" };
+    if (res.status === 401 || res.status === 403) return { ok: false, reason: "OpenRouter API Key 無效或已停用" };
     if (!res.ok) return { ok: false, reason: `伺服器回應異常（HTTP ${res.status}）` };
-    return { ok: true, reason: "連線成功，AI 辨識已啟用" };
+    return { ok: true, reason: "OpenRouter 連線成功，AI 辨識已啟用" };
   } catch (e) {
     return { ok: false, reason: e?.name === "AbortError" ? "連線逾時，請稍後再試" : "網絡未能連接 OpenRouter" };
   } finally {
@@ -133,53 +208,82 @@ export async function testOpenRouterKey(apiKey) {
   }
 }
 
-const RETRYABLE_AI_CODES = new Set(["http_502", "http_503", "http_504", "http_400", "rate_limited", "bad_parse", "timeout"]);
+export async function testMistralKey(apiKey) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { ok: false, reason: "請先輸入 Mistral API Key" };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+  try {
+    const res = await fetch(MISTRAL_MODELS_URL, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}` },
+      signal: ctrl.signal,
+    });
+    if (res.status === 401 || res.status === 403) return { ok: false, reason: "Mistral API Key 無效或已停用" };
+    if (!res.ok) return { ok: false, reason: `Mistral 伺服器回應異常（HTTP ${res.status}）` };
+    return { ok: true, reason: "Mistral AI 連線成功，AI 辨識已啟用" };
+  } catch (e) {
+    return { ok: false, reason: e?.name === "AbortError" ? "連線逾時，請稍後再試" : "網絡未能連接 Mistral AI" };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
-async function callOpenRouterOnce({ key, payload, timeoutMs }) {
+export async function testAiKey(provider, apiKey) {
+  return normalizeAiProvider(provider) === "openrouter"
+    ? testOpenRouterKey(apiKey)
+    : testMistralKey(apiKey);
+}
+
+// Never retry OpenRouter on HTTP 429 (retrying immediately makes free-tier rate limits worse & wastes time).
+const RETRYABLE_OPENROUTER_CODES = new Set(["http_502", "http_503", "http_504", "http_400", "bad_parse", "timeout"]);
+const RETRYABLE_MISTRAL_CODES = new Set(["http_400", "http_404", "http_502", "http_503", "http_504", "bad_parse", "timeout"]);
+const FAILOVER_CODES = new Set(["http_502", "http_503", "http_504", "rate_limited", "timeout", "network", "bad_parse"]);
+
+async function callOpenAiCompatVision({ url, headers, payload, timeoutMs, provider }) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(OPENROUTER_API_URL, {
+    const res = await fetch(url, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${key}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://cl0828.github.io/hk-bus/",
-        "X-Title": "hk-bus",
-      },
+      headers,
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });
     const rawBody = await res.text().catch(() => "");
     let json = null;
     try { json = rawBody ? JSON.parse(rawBody) : null; } catch { /* ignore */ }
-    const errMsg = String(json?.error?.message || json?.error?.metadata?.raw || "").trim();
-    if (res.status === 401 || res.status === 403) return { ok: false, code: "invalid_key", detail: errMsg, parsed: null };
-    if (res.status === 429) return { ok: false, code: "rate_limited", detail: errMsg, parsed: null };
-    if (res.status === 402) return { ok: false, code: "no_credit", detail: errMsg, parsed: null };
-    if (res.status === 404 && /data policy|privacy|free model/i.test(errMsg)) {
-      return { ok: false, code: "privacy_blocked", detail: errMsg, parsed: null };
+    const errMsg = String(json?.error?.message || json?.error?.metadata?.raw || json?.message || json?.detail || "").trim();
+    if (res.status === 401 || res.status === 403) return { ok: false, provider, code: "invalid_key", detail: errMsg, parsed: null };
+    if (res.status === 429) return { ok: false, provider, code: "rate_limited", detail: errMsg, parsed: null };
+    if (res.status === 402) return { ok: false, provider, code: "no_credit", detail: errMsg, parsed: null };
+    if (provider === "openrouter" && res.status === 404 && /data policy|privacy|free model/i.test(errMsg)) {
+      return { ok: false, provider, code: "privacy_blocked", detail: errMsg, parsed: null };
     }
-    if (!res.ok) return { ok: false, code: `http_${res.status}`, detail: errMsg, parsed: null };
+    if (!res.ok) return { ok: false, provider, code: `http_${res.status}`, detail: errMsg, parsed: null };
     const msg = json?.choices?.[0]?.message;
     const content = msg?.content;
     const contentStr = Array.isArray(content)
       ? content.map((p) => p?.text || "").join(" ")
       : String(content || "");
     const parsed = parseAiSignResponse(contentStr) || parseAiSignResponse(msg?.reasoning || "");
-    if (!parsed) return { ok: false, code: "bad_parse", detail: contentStr.slice(0, 80), parsed: null };
-    return { ok: true, code: "ok", detail: "", parsed, model: json?.model || payload.model };
+    if (!parsed) return { ok: false, provider, code: "bad_parse", detail: contentStr.slice(0, 80), parsed: null };
+    return { ok: true, provider, code: "ok", detail: "", parsed, model: json?.model || payload.model };
   } catch (e) {
-    return { ok: false, code: e?.name === "AbortError" ? "timeout" : "network", detail: String(e?.message || ""), parsed: null };
+    return { ok: false, provider, code: e?.name === "AbortError" ? "timeout" : "network", detail: String(e?.message || ""), parsed: null };
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 12000, apiKey = null } = {}) {
-  const key = String(apiKey ?? getAiApiKey()).trim();
-  if (!key) return { ok: false, code: "no_key", detail: "", parsed: null };
-  const primaryUrl = encodePhotoForAi(bmp, crop, 1080);
+export async function recognizeSignWithMistral(bmp, crop = null, { timeoutMs = 8000, apiKey = null } = {}) {
+  const key = String(apiKey ?? getProviderApiKey("mistral")).trim();
+  if (!key) return { ok: false, provider: "mistral", code: "no_key", detail: "", parsed: null };
+  const primaryUrl = encodePhotoForAi(bmp, crop, 1024);
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+  };
   const makeMessages = (imgUrl) => ([
     {
       role: "user",
@@ -190,35 +294,109 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
     },
   ]);
 
-  // Attempt 1: 3-provider fallback list (no `reasoning` override — avoids upstream 503 parameter rejections)
-  let lastRes = await callOpenRouterOnce({
-    key,
+  let lastRes = await callOpenAiCompatVision({
+    url: MISTRAL_API_URL,
+    headers,
     timeoutMs,
+    provider: "mistral",
+    payload: {
+      model: MISTRAL_VISION_MODELS[0],
+      temperature: 0,
+      max_tokens: 512,
+      response_format: { type: "json_object" },
+      messages: makeMessages(primaryUrl),
+    },
+  });
+  if (lastRes.ok || !RETRYABLE_MISTRAL_CODES.has(lastRes.code)) return lastRes;
+
+  // Single fallback to Pixtral 12B with compact 800px JPEG
+  const retryUrl = encodePhotoForAi(bmp, crop, 800);
+  await new Promise((r) => setTimeout(r, 400));
+  return callOpenAiCompatVision({
+    url: MISTRAL_API_URL,
+    headers,
+    timeoutMs: Math.min(timeoutMs, 7500),
+    provider: "mistral",
+    payload: {
+      model: MISTRAL_VISION_MODELS[1],
+      temperature: 0,
+      max_tokens: 512,
+      response_format: { type: "json_object" },
+      messages: makeMessages(retryUrl),
+    },
+  });
+}
+
+export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs = 7500, apiKey = null } = {}) {
+  const key = String(apiKey ?? getProviderApiKey("openrouter")).trim();
+  if (!key) return { ok: false, provider: "openrouter", code: "no_key", detail: "", parsed: null };
+  const primaryUrl = encodePhotoForAi(bmp, crop, 1024);
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    "HTTP-Referer": "https://cl0828.github.io/hk-bus/",
+    "X-Title": "hk-bus",
+  };
+  const makeMessages = (imgUrl) => ([
+    {
+      role: "user",
+      content: [
+        { type: "text", text: SIGN_PROMPT },
+        { type: "image_url", image_url: { url: imgUrl } },
+      ],
+    },
+  ]);
+
+  // Attempt 1: 3 vision-only :free models (excludes text-only openrouter/free router; satisfies models.length <= 3)
+  let lastRes = await callOpenAiCompatVision({
+    url: OPENROUTER_API_URL,
+    headers,
+    timeoutMs,
+    provider: "openrouter",
     payload: {
       model: OPENROUTER_FREE_MODEL,
       models: OPENROUTER_FREE_MODELS.slice(0, 3),
       temperature: 0,
-      max_tokens: 1536,
+      max_tokens: 1024,
       messages: makeMessages(primaryUrl),
     },
   });
-  if (lastRes.ok || !RETRYABLE_AI_CODES.has(lastRes.code)) return lastRes;
+  if (lastRes.ok || !RETRYABLE_OPENROUTER_CODES.has(lastRes.code)) return lastRes;
 
-  // Attempts 2-3: transient provider 503/429/timeout failover to single-model endpoints with compact 800px JPEG
+  // Attempt 2: single compact retry on transient 502/503/504/bad_parse/timeout (never spams on 429)
   const retryUrl = encodePhotoForAi(bmp, crop, 800);
   for (const fallbackModel of OPENROUTER_RETRY_MODELS) {
-    await new Promise((r) => setTimeout(r, 350));
-    lastRes = await callOpenRouterOnce({
-      key,
-      timeoutMs: Math.min(timeoutMs, 10000),
+    await new Promise((r) => setTimeout(r, 700));
+    lastRes = await callOpenAiCompatVision({
+      url: OPENROUTER_API_URL,
+      headers,
+      timeoutMs: Math.min(timeoutMs, 7000),
+      provider: "openrouter",
       payload: {
         model: fallbackModel,
         temperature: 0,
-        max_tokens: 1536,
+        max_tokens: 1024,
         messages: makeMessages(retryUrl),
       },
     });
-    if (lastRes.ok || !RETRYABLE_AI_CODES.has(lastRes.code)) return lastRes;
+    if (lastRes.ok || !RETRYABLE_OPENROUTER_CODES.has(lastRes.code)) return lastRes;
   }
   return lastRes;
+}
+
+// Unified AI entry point: tries active provider first, automatically fails over to secondary if both keys are saved.
+export async function recognizeSignWithAi(bmp, crop = null, opts = {}) {
+  const primary = activeAiProvider();
+  if (!primary) return { ok: false, provider: null, code: "no_key", detail: "", parsed: null };
+  const run = (p) => (p === "mistral"
+    ? recognizeSignWithMistral(bmp, crop, opts)
+    : recognizeSignWithOpenRouter(bmp, crop, opts));
+
+  const first = await run(primary);
+  if (first.ok || !FAILOVER_CODES.has(first.code)) return first;
+
+  const secondary = primary === "mistral" ? "openrouter" : "mistral";
+  if (getProviderApiKey(secondary).length < 12) return first;
+  const second = await run(secondary);
+  return second.ok ? second : first;
 }

@@ -1,12 +1,17 @@
 import { getUserLoc, setUserLoc, startLocWatch } from "./map.js";
 import {
+  activeAiProviderLabel,
+  AI_PROVIDER_LABEL,
   aiEvidenceToText,
-  clearAiApiKey,
-  getAiApiKey,
-  hasAiApiKey,
-  recognizeSignWithOpenRouter,
-  saveAiApiKey,
-  testOpenRouterKey,
+  clearProviderApiKey,
+  detectKeyProvider,
+  getAiProvider,
+  getProviderApiKey,
+  hasAnyAiApiKey,
+  recognizeSignWithAi,
+  saveProviderApiKey,
+  setAiProvider,
+  testAiKey,
 } from "./photo-ai.js";
 import { bindGroupCards, groupCardHtml } from "./search.js";
 import { registerCleanup, state } from "./state.js";
@@ -902,13 +907,15 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
       return;
     }
 
-    // Stage 0.5 (Optional BYOK OpenRouter AI Vision): if user configured an API key, try AI first with automatic fallback to local Photo 2.2
-    if (hasAiApiKey()) {
-      stageText = manualCrop ? "✨ AI 辨識黃框內站牌中…" : "✨ AI 辨識巴士站牌中…";
+    // Stage 0.5 (Optional BYOK AI Vision: Mistral AI / OpenRouter): try AI first with automatic fallback to local Photo 2.2
+    if (hasAnyAiApiKey()) {
+      const provLabel = activeAiProviderLabel();
+      stageText = manualCrop ? `✨ AI（${provLabel}）辨識黃框內站牌中…` : `✨ AI（${provLabel}）辨識巴士站牌中…`;
       const status = document.getElementById("photostatus");
       if (status) status.textContent = stageText;
-      const aiRes = await recognizeSignWithOpenRouter(bmp, manualCrop);
+      const aiRes = await recognizeSignWithAi(bmp, manualCrop);
       if (cancelled) return;
+      const usedLabel = AI_PROVIDER_LABEL[aiRes.provider] || provLabel || "AI";
       if (aiRes.ok && aiRes.parsed?.isBusStopSign) {
         const loc = await locReady;
         if (cancelled) return;
@@ -925,7 +932,7 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
             ev.poleCodes.length ? `站柱編號 ${ev.poleCodes.join("、")}` : null,
           ].filter(Boolean).join(" · ");
           out.innerHTML = `${photoStageHtml(url, activeBox)}
-            <p class="dim small">✨ AI 辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : ""}。</p>
+            <p class="dim small">✨ AI（${esc(usedLabel)}）辨識完成（${secs} 秒）${readBits ? `。讀到：${esc(readBits)}` : ""}。</p>
             <p class="small bold">可能係以下車站，請揀返啱嗰個：</p>
             ${aiRanked.candidates
               .map(({ g, distM, reasons }) =>
@@ -938,21 +945,21 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
           });
           return;
         }
-        aiFallbackNote = "AI 未配對到車站，已改用本機辨識";
+        aiFallbackNote = `${usedLabel} 未配對到車站，已改用本機辨識`;
       } else if (aiRes.code === "invalid_key") {
-        aiFallbackNote = "OpenRouter API Key 無效，已改用本機辨識";
+        aiFallbackNote = `${usedLabel} API Key 無效，已改用本機辨識`;
       } else if (aiRes.code === "privacy_blocked") {
         aiFallbackNote = "OpenRouter 隱私設定未開啟免費模型權限（請到 openrouter.ai/settings/privacy 開啟 Allow free endpoints that train on request data），已改用本機辨識";
       } else if (aiRes.code === "rate_limited") {
-        aiFallbackNote = "OpenRouter 免費額度繁忙（HTTP 429），已改用本機辨識";
+        aiFallbackNote = `${usedLabel} 免費額度繁忙（HTTP 429），已改用本機辨識`;
       } else if (aiRes.code === "http_502" || aiRes.code === "http_503" || aiRes.code === "http_504") {
-        aiFallbackNote = `OpenRouter 免費伺服器暫時繁忙（${aiRes.code}），請稍後再試；已改用本機辨識`;
+        aiFallbackNote = `${usedLabel} 免費伺服器暫時繁忙（${aiRes.code}），請稍後再試；已改用本機辨識`;
       } else if (aiRes.code === "timeout") {
-        aiFallbackNote = "AI 回應逾時，已改用本機辨識";
+        aiFallbackNote = `${usedLabel} 回應逾時，已改用本機辨識`;
       } else if (aiRes.code === "bad_parse") {
-        aiFallbackNote = "AI 未能輸出有效站牌資料，已改用本機辨識";
+        aiFallbackNote = `${usedLabel} 未能輸出有效站牌資料，已改用本機辨識`;
       } else if (aiRes.code && aiRes.code !== "no_key") {
-        aiFallbackNote = `AI 暫時未能連線（${aiRes.code}${aiRes.detail ? `: ${aiRes.detail.slice(0, 60)}` : ""}），已改用本機辨識`;
+        aiFallbackNote = `${usedLabel} 暫時未能連線（${aiRes.code}${aiRes.detail ? `: ${aiRes.detail.slice(0, 60)}` : ""}），已改用本機辨識`;
       }
     }
 
@@ -1093,7 +1100,16 @@ export function renderPhotoSearch(zone, onToggle) {
     if (typeof window.BarcodeDetector !== "function") ensureJsQrLoaded().catch(() => {});
   }
   startLocWatch();
-  const aiActive = hasAiApiKey();
+  const aiActive = hasAnyAiApiKey();
+  const activeProvName = activeAiProviderLabel();
+  let selProv = getAiProvider();
+  const providerGuideHtml = (p) => (p === "mistral"
+    ? `香港免 VPN、無需信用卡，免費 Experiment 額度較穩定。於 <a href="https://console.mistral.ai/api-keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">console.mistral.ai</a> 登入並建立 API Key 後貼上（如同時設定 OpenRouter，繁忙會自動互相備援）。`
+    : `香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上，並於 <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">隱私設定</a> 開啟「Allow free endpoints that train on request data」。`);
+  const providerPlaceholder = (p) => (p === "mistral"
+    ? "貼上 Mistral API Key"
+    : "貼上 OpenRouter API Key（sk-or-v1-...）");
+
   zone.innerHTML = `<div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><h2 style="font-size:16px;margin:0">📷 影相搵站</h2><button type="button" class="accent bold" id="photoclose" aria-label="收起影相搵站">收起 ▴</button></div>
     <div id="photobody">
@@ -1101,15 +1117,19 @@ export function renderPhotoSearch(zone, onToggle) {
       <label class="btn" style="display:inline-block">📷 影相<input id="photofile" type="file" accept="image/*" capture="environment" style="display:none" aria-label="影低巴士站牌"></label>
       <details class="bbi-panel" style="margin:12px 0 0" id="photoaisettings">
         <summary class="bold small" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0">
-          <span>✨ AI 進階辨識（OpenRouter 免費 · 選用）</span>
-          <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0;white-space:nowrap;flex:none">${aiActive ? "已啟用" : "未設定"}</span>
+          <span>✨ AI 進階辨識（免費 · 選用）</span>
+          <span class="tag ${aiActive ? "green" : ""}" id="photoaibadge" style="margin:0;white-space:nowrap;flex:none">${aiActive ? `已啟用 · ${esc(activeProvName)}` : "未設定"}</span>
         </summary>
         <div style="margin-top:8px">
-          <p class="dim small" style="margin:0 0 6px;line-height:1.6">香港免 VPN，每日約 50 次免費、無到期日。於 <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">openrouter.ai</a> 建立免費 API Key 後貼上，並於 <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noopener noreferrer" class="accent" style="text-decoration:underline">隱私設定</a> 開啟「Allow free endpoints that train on request data」；金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>
-          <input type="password" id="photoaikey" value="${esc(getAiApiKey())}" autocomplete="off" spellcheck="false" placeholder="貼上 OpenRouter API Key（sk-or-v1-...）" aria-label="OpenRouter API Key" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
+          <div class="seg seg2" id="photoaiprovider" role="group" aria-label="AI 辨識供應商" style="margin:0 0 8px">
+            <button type="button" data-aiprov="mistral" class="${selProv === "mistral" ? "on" : ""}" aria-pressed="${selProv === "mistral"}">Mistral AI（推薦）</button>
+            <button type="button" data-aiprov="openrouter" class="${selProv === "openrouter" ? "on" : ""}" aria-pressed="${selProv === "openrouter"}">OpenRouter</button>
+          </div>
+          <p class="dim small" id="photoaiguide" style="margin:0 0 6px;line-height:1.6">${providerGuideHtml(selProv)} 金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。</p>
+          <input type="password" id="photoaikey" value="${esc(getProviderApiKey(selProv))}" autocomplete="off" spellcheck="false" placeholder="${providerPlaceholder(selProv)}" aria-label="AI API Key" style="width:100%;padding:9px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
           <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
             <button type="button" class="btn" id="photoaisave" style="min-height:38px;padding:7px 14px;font-size:14px">儲存並測試</button>
-            <button type="button" class="btn2" id="photoaiclear" style="min-height:38px;padding:7px 12px;font-size:14px">清除金鑰</button>
+            <button type="button" class="btn2" id="photoaiclear" style="min-height:38px;padding:7px 12px;font-size:14px">清除此金鑰</button>
           </div>
           <p class="small" id="photoaistatus" role="status" style="margin:6px 0 0"></p>
         </div>
@@ -1125,23 +1145,50 @@ export function renderPhotoSearch(zone, onToggle) {
   const keyInp = document.getElementById("photoaikey");
   const aiStatus = document.getElementById("photoaistatus");
   const aiBadge = document.getElementById("photoaibadge");
+  const aiGuide = document.getElementById("photoaiguide");
   const syncAiBadge = () => {
-    const on = hasAiApiKey();
+    const on = hasAnyAiApiKey();
+    const label = activeAiProviderLabel();
     if (aiBadge) {
-      aiBadge.textContent = on ? "已啟用" : "未設定";
+      aiBadge.textContent = on ? `已啟用 · ${label}` : "未設定";
       aiBadge.className = `tag ${on ? "green" : ""}`;
     }
   };
+  const syncProviderUi = (nextProv) => {
+    selProv = setAiProvider(nextProv);
+    document.getElementById("photoaiprovider")?.querySelectorAll("[data-aiprov]").forEach((btn) => {
+      const on = btn.dataset.aiprov === selProv;
+      btn.classList.toggle("on", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+    if (aiGuide) aiGuide.innerHTML = `${providerGuideHtml(selProv)} 金鑰只存於你部手機，相片會壓縮並清除定位 EXIF 後傳送，離線或繁忙會自動退回本機辨識。`;
+    if (keyInp) {
+      keyInp.value = getProviderApiKey(selProv);
+      keyInp.placeholder = providerPlaceholder(selProv);
+    }
+    if (aiStatus) aiStatus.textContent = "";
+    syncAiBadge();
+  };
+  document.getElementById("photoaiprovider")?.querySelectorAll("[data-aiprov]").forEach((btn) => {
+    btn.addEventListener("click", () => syncProviderUi(btn.dataset.aiprov));
+  });
   document.getElementById("photoaisave")?.addEventListener("click", async () => {
     const val = (keyInp?.value || "").trim();
     if (!val) {
-      if (aiStatus) { aiStatus.className = "small warn-text bold"; aiStatus.textContent = "請先貼上 OpenRouter API Key。"; }
+      if (aiStatus) { aiStatus.className = "small warn-text bold"; aiStatus.textContent = `請先貼上 ${AI_PROVIDER_LABEL[selProv]} API Key。`; }
       return;
     }
-    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = "測試連線中…"; }
-    const res = await testOpenRouterKey(val);
+    // Auto-switch if user pasted an sk-or-... OpenRouter key while on the Mistral tab
+    const targetProv = detectKeyProvider(val, selProv);
+    if (targetProv !== selProv) {
+      syncProviderUi(targetProv);
+      if (keyInp) keyInp.value = val;
+    }
+    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = `測試 ${AI_PROVIDER_LABEL[targetProv]} 連線中…`; }
+    const res = await testAiKey(targetProv, val);
     if (res.ok) {
-      saveAiApiKey(val);
+      saveProviderApiKey(targetProv, val);
+      setAiProvider(targetProv);
       syncAiBadge();
       if (aiStatus) { aiStatus.className = "small bold accent"; aiStatus.textContent = `✓ ${res.reason}`; }
     } else {
@@ -1149,10 +1196,10 @@ export function renderPhotoSearch(zone, onToggle) {
     }
   });
   document.getElementById("photoaiclear")?.addEventListener("click", () => {
-    clearAiApiKey();
+    clearProviderApiKey(selProv);
     if (keyInp) keyInp.value = "";
     syncAiBadge();
-    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = "已清除金鑰，將使用本機辨識。"; }
+    if (aiStatus) { aiStatus.className = "small dim"; aiStatus.textContent = hasAnyAiApiKey() ? `已清除 ${AI_PROVIDER_LABEL[selProv]} 金鑰，目前改用 ${activeAiProviderLabel()}。` : "已清除金鑰，將使用本機辨識。"; }
   });
   const fileInput = document.getElementById("photofile");
   if (fileInput) fileInput.addEventListener("change", () => handlePhoto(fileInput.files?.[0]));
