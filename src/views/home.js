@@ -38,10 +38,10 @@ import {
   validKeypadChars,
 } from "../search.js";
 export { validKeypadChars };
-import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
+import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel, tramRouteServiceStatus } from "../services.js";
 import { goBack, navigate, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
-import { clockOf, coChips, countdownText, esc, flat, freshEtas, mapLimit } from "../utils.js";
+import { clockOf, coChips, countdownText, esc, flat, fmtMin, freshEtas, hktNow, mapLimit } from "../utils.js";
 import { bindSignalDismiss, fetchTrafficNews, getWeatherHtml } from "../weather.js";
 import { footerHtml } from "./about.js";
 
@@ -654,11 +654,38 @@ function renderFavTab($app) {
 }
 
 function renderTramBrowser($app) {
-  const allTramRoutes = store.ROUTES.filter((r) => r.co === "TRAM");
+  const nowParts = hktNow();
+  const allTramRoutes = store.ROUTES.filter((r) => r.co === "TRAM").map((r) => ({
+    r,
+    st: tramRouteServiceStatus(r, nowParts),
+  }));
+  const stateRank = (s) => (s === "closing" ? 0 : s === "running" ? 1 : s === "not_started" ? 2 : 3);
+  const sortTrams = (arr) => arr.sort(
+    (a, b) => stateRank(a.st.state) - stateRank(b.st.state) || b.r.stopIdxs.length - a.r.stopIdxs.length,
+  );
   const byDir = {
-    E: allTramRoutes.filter((r) => r.bound === "E").sort((a, b) => b.stopIdxs.length - a.stopIdxs.length),
-    W: allTramRoutes.filter((r) => r.bound === "W").sort((a, b) => b.stopIdxs.length - a.stopIdxs.length),
+    E: sortTrams(allTramRoutes.filter((x) => x.r.bound === "E")),
+    W: sortTrams(allTramRoutes.filter((x) => x.r.bound === "W")),
   };
+  const closingCount = allTramRoutes.filter((x) => x.st.state === "closing").length;
+  const endedCount = allTramRoutes.filter((x) => x.st.state === "ended").length;
+  const activeE = byDir.E.filter((x) => x.st.state === "running" || x.st.state === "closing").length;
+  const activeW = byDir.W.filter((x) => x.st.state === "running" || x.st.state === "closing").length;
+  const someInactive = endedCount > 0 || allTramRoutes.some((x) => x.st.state === "not_started");
+  const dirLabel = (arrow, name, total, active) =>
+    `${arrow} ${name}（${someInactive ? `${active} 條運行中` : `${total} 條`}）`;
+
+  let lastBannerHtml = "";
+  if (endedCount === allTramRoutes.length && allTramRoutes.length > 0) {
+    lastBannerHtml = `<div id="tramlastbanner" class="peak" role="status" style="margin:8px 0 4px">🌙 <span class="accent">今日電車已全部收車</span><div class="dim small" style="font-weight:400;margin-top:2px">各綫首班車約 05:00–07:30 陸續開出；收車時間按運輸署官方時間表計算。</div></div>`;
+  } else if (closingCount > 0 || endedCount > 0) {
+    const bits = [
+      closingCount ? `${closingCount} 條即將收車` : "",
+      endedCount ? `${endedCount} 條今日已收車` : "",
+    ].filter(Boolean).join(" · ");
+    lastBannerHtml = `<div id="tramlastbanner" class="peak" role="status" style="margin:8px 0 4px">⏰ <span class="accent">電車尾班車提醒（${fmtMin(Math.floor(nowParts.minutes))}）</span> · ${esc(bits)}<div class="dim small" style="font-weight:400;margin-top:2px">仍運行路綫已自動排喺最前；收車時間按運輸署官方時間表計算。</div></div>`;
+  }
+
   const allTramGroups = store.GROUPS.filter((g) => g.cos.includes("TRAM"));
 
   $app.innerHTML = `
@@ -667,9 +694,10 @@ function renderTramBrowser($app) {
     <div id="tramnearzone"></div>
     <div id="tramstopresults"></div>
     <div id="trambrowsebody" style="${state.tramStopQuery.trim() ? "display:none" : ""}">
+      ${lastBannerHtml}
       <div class="seg seg2" id="tramdirbar" role="group" aria-label="電車行駛方向" style="margin:10px 0">
-        <button type="button" data-tramdir="E" class="${state.tramDir === "E" ? "on" : ""}" aria-pressed="${state.tramDir === "E"}">→ 東行（${byDir.E.length} 條）</button>
-        <button type="button" data-tramdir="W" class="${state.tramDir === "W" ? "on" : ""}" aria-pressed="${state.tramDir === "W"}">← 西行（${byDir.W.length} 條）</button>
+        <button type="button" data-tramdir="E" class="${state.tramDir === "E" ? "on" : ""}" aria-pressed="${state.tramDir === "E"}">${dirLabel("→", "東行", byDir.E.length, activeE)}</button>
+        <button type="button" data-tramdir="W" class="${state.tramDir === "W" ? "on" : ""}" aria-pressed="${state.tramDir === "W"}">${dirLabel("←", "西行", byDir.W.length, activeW)}</button>
       </div>
       <p class="dim small" style="margin:2px 0 8px">劃一車費：成人 $3.3 · 小童 $1.6 · 65歲或以上長者 $1.5（60–64歲樂悠咭 $2.0，落車付款）</p>
       <div id="tramroutelist"></div>
@@ -687,11 +715,25 @@ function renderTramBrowser($app) {
     nb.setAttribute("aria-expanded", String(Boolean(state.tramNearbyOpen)));
   };
 
+  const tramStatusOpts = (st) => {
+    if (st.state === "closing") {
+      const m = Math.max(1, Math.round(st.minsLeft));
+      return { statusBadge: `<span class="badge last" style="margin:0;white-space:nowrap;flex:none">尾班 ${fmtMin(st.lastMin)}（${m} 分鐘）</span>` };
+    }
+    if (st.state === "ended") {
+      return { dimmed: true, statusBadge: `<span class="badge" style="margin:0;background:var(--border);color:var(--dim);white-space:nowrap;flex:none">今日已收車</span>` };
+    }
+    if (st.state === "not_started") {
+      return { dimmed: true, statusBadge: `<span class="badge" style="margin:0;background:var(--border);color:var(--dim);white-space:nowrap;flex:none">首班 ${fmtMin(st.firstMin)}</span>` };
+    }
+    return null;
+  };
+
   const drawTramRoutes = () => {
     const list = document.getElementById("tramroutelist");
     if (!list) return;
-    const routes = byDir[state.tramDir] || byDir.E;
-    list.innerHTML = routes.map(routeCardHtml).join("");
+    const items = byDir[state.tramDir] || byDir.E;
+    list.innerHTML = items.map(({ r, st }) => routeCardHtml(r, tramStatusOpts(st))).join("");
     bindRouteCards(list, "返回電車");
   };
 

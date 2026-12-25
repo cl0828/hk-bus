@@ -275,7 +275,7 @@ export function bindGroupCards(root, backLabel, onFavChanged) {
   bindFavStars(root, onFavChanged);
 }
 
-export function routeCardHtml(r) {
+export function routeCardHtml(r, opts = null) {
   const todays = serviceOn(r, hktNow().serviceDay);
   const svcSet = todays.length ? todays : r.services;
   const svc = svcSet.length
@@ -283,8 +283,10 @@ export function routeCardHtml(r) {
     : "";
   const ft = getFareType();
   const ex = excludedNote(r.route, r.co);
-  return `<div class="card"><button class="tapblock" data-route="${r.idx}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}">
-    <span class="kindbadge">路線</span>${isFavRoute(r) ? favBadgeHtml() : ""}<span class="routeno">${esc(r.route)}</span>${r.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}
+  const dimStyle = opts?.dimmed ? ' style="opacity:.56"' : "";
+  const statusBadge = opts?.statusBadge || "";
+  return `<div class="card"${dimStyle}><button class="tapblock" data-route="${r.idx}" aria-label="路線 ${esc(r.route)} 往 ${esc(r.destTc)}">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap"><div><span class="kindbadge">路線</span>${isFavRoute(r) ? favBadgeHtml() : ""}<span class="routeno">${esc(r.route)}</span>${r.co === "TRAM" ? `<span class="co co-TRAM">${r.bound === "E" ? "東行" : "西行"}</span>` : coChips(r.cos)}${r.circular ? `<span class="special" style="background:var(--border);color:var(--text)">循環線</span>` : ""}${specialLabel(r) ? `<span class="special">${specialLabel(r)}</span>` : ""}</div>${statusBadge}</div>
     <span class="stopname" style="display:block;text-decoration:none;margin-top:2px">${esc(r.origTc)} → ${esc(r.destTc)}</span>
     <span class="enname" style="display:block">${esc(r.origEn)} → ${esc(r.destEn)}</span>
     ${r.specialNoteTc ? `<span class="small bold warn-text" style="display:block">${esc(r.specialNoteTc)}</span>` : ""}

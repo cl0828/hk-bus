@@ -1,5 +1,5 @@
-// Shared constants for Hong Kong Bus Routes & Trams (v6.0.1)
-export const APP_VERSION = "v6.0.1";
+// Shared constants for Hong Kong Bus Routes & Trams (v6.1)
+export const APP_VERSION = "v6.1";
 export const APP_VERSION_DATE = "2026-12-25";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
@@ -9,7 +9,7 @@ export const TRAM_ETA_PROXY_URL = "https://hk-tram-proxy.remix940291.workers.dev
 export const DATA_CACHE_KEY = "hkbus-data-cache-v1"; // legacy localStorage key (migrated to IndexedDB)
 export const FAV_KEY = "hkbus-favourites-v1";
 export const FAV_COL_NAMES_KEY = "hkbus-fav-colnames-v1";
-export const FAV_MAX = 5;
+export const FAV_MAX = 10;
 export const ALIGHT_KEY = "hkbus-alight-v1";
 export const THEME_KEY = "hkbus-theme";
 export const FARE_TYPE_KEY = "hkbus-fare-type";

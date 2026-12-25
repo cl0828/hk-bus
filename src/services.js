@@ -171,6 +171,35 @@ export function serviceHoursSummary(services) {
   return parts.join(" · ");
 }
 
+// Evaluate a Tram (or single-span) route's current operating status for the Last-Tram banner & card pills:
+// returns { state: "running" | "closing" | "ended" | "not_started", firstMin, lastMin, minsLeft }
+export function tramRouteServiceStatus(r, nowParts = hktNow(), closingWindowMin = 45) {
+  if (!r || !r.services?.length) return { state: "running", firstMin: null, lastMin: null, minsLeft: null };
+  const mins = nowParts.minutes;
+  // After-midnight tail (00:00–04:29) belongs to previous service day (e.g. 24:06 = 1446, 24:45 = 1485)
+  if (mins < 270) {
+    const yDay = HK_HOLIDAYS.has(nowParts.ymd) ? 6 : (nowParts.weekdayMon0 + 6) % 7;
+    const ySvcs = r.services.filter((s) => s.days[yDay] === "1");
+    const svcs = ySvcs.length ? ySvcs : r.services;
+    const firstMin = Math.min(...svcs.map((s) => s.first));
+    const lastMin = Math.max(...svcs.map((s) => s.specialLast ?? s.last));
+    const curMin = mins + 1440;
+    if (lastMin > 1440 && curMin <= lastMin) {
+      const minsLeft = lastMin - curMin;
+      return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, minsLeft };
+    }
+    return { state: "ended", firstMin, lastMin, minsLeft: 0 };
+  }
+  const todays = serviceOn(r, nowParts.serviceDay);
+  const svcs = todays.length ? todays : r.services;
+  const firstMin = Math.min(...svcs.map((s) => s.first));
+  const lastMin = Math.max(...svcs.map((s) => s.specialLast ?? s.last));
+  if (mins < firstMin) return { state: "not_started", firstMin, lastMin, minsLeft: null };
+  if (mins > lastMin) return { state: "ended", firstMin, lastMin, minsLeft: 0 };
+  const minsLeft = lastMin - mins;
+  return { state: minsLeft <= closingWindowMin ? "closing" : "running", firstMin, lastMin, minsLeft };
+}
+
 export function serviceLabel(r, nowParts = hktNow()) {
   if (r.services.length === 0) return r.specialNoteTc || "暫無班次資料";
   const todays = serviceOn(r, nowParts.serviceDay);
