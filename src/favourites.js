@@ -1,4 +1,4 @@
-import { FAV_COL_NAMES_KEY, FAV_KEY, FAV_MAX } from "./constants.js";
+import { BOARD_PIN_KEY, FAV_COL_NAMES_KEY, FAV_KEY, FAV_MAX } from "./constants.js";
 import { state } from "./state.js";
 import { lsGet, lsSet } from "./storage.js";
 import { groupRoutesText, store } from "./store.js";
@@ -268,6 +268,66 @@ export function updateStarButtonVisual(btn, fav, isFav) {
   btn.setAttribute("title", isFav ? "移除常用" : "加入常用");
   const span = btn.querySelector("span");
   if (span) span.textContent = isFav ? "★" : "☆";
+}
+
+export const MAX_BOARD_PINS = 4;
+
+export function boardPinKeyOf(g) {
+  return `${g.nameTc}|${Math.round(g.lat * 1000)}|${Math.round(g.lng * 1000)}`;
+}
+
+export function boardPinIdOf(r) {
+  return r.co === "TRAM" ? r.destTc : r.routeUp;
+}
+
+export function loadBoardPins(g) {
+  if (!g) return [];
+  try {
+    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}"));
+    const arr = raw?.[boardPinKeyOf(g)];
+    return Array.isArray(arr) ? arr.slice(0, MAX_BOARD_PINS) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveBoardPins(g, pins) {
+  if (!g) return;
+  try {
+    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}")) || {};
+    const k = boardPinKeyOf(g);
+    if (pins.length) raw[k] = pins.slice(0, MAX_BOARD_PINS);
+    else delete raw[k];
+    const keys = Object.keys(raw);
+    if (keys.length > 40) delete raw[keys[0]];
+    lsSet(BOARD_PIN_KEY, JSON.stringify(raw));
+  } catch { /* ignore */ }
+}
+
+// Select upcoming departures for a starred stop card on Home:
+// • Without pins: soonest 3 departures across the stop (deduplicated per route + minute).
+// • With Stop Board 📌 只睇心水 pins: guarantees at least the soonest departure of EACH pinned route
+//   (so 1 frequent route never crowds out other pinned routes), filling up to Math.max(3, pins.length) rows.
+export function pickFavStopUpcoming(items, pins = []) {
+  const dedup = [...(items || [])]
+    .sort((a, b) => a.eta.localeCompare(b.eta))
+    .filter((x, idx, arr) => arr.findIndex((y) => y.r.route === x.r.route && y.r.destTc === x.r.destTc && y.eta.slice(0, 16) === x.eta.slice(0, 16)) === idx);
+  if (!pins || !pins.length) return dedup.slice(0, 3);
+  const limit = Math.max(3, Math.min(MAX_BOARD_PINS, pins.length));
+  const picked = [];
+  const seenPin = new Set();
+  const rest = [];
+  for (const item of dedup) {
+    const pid = boardPinIdOf(item.r);
+    if (!seenPin.has(pid)) {
+      seenPin.add(pid);
+      picked.push(item);
+    } else {
+      rest.push(item);
+    }
+  }
+  while (picked.length < limit && rest.length) picked.push(rest.shift());
+  return picked.sort((a, b) => a.eta.localeCompare(b.eta)).slice(0, limit);
 }
 
 // onChanged(fav, added, button) — if omitted, updates the button in-place!

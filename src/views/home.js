@@ -3,6 +3,7 @@ import { clearEtaCache, fetchTramNotices, liveEtasAtStop, probeTramLiveStatuses 
 import {
   autoFavCollection,
   bindFavStars,
+  boardPinIdOf,
   FAV_COLLECTIONS,
   favColLabel,
   favColOf,
@@ -11,10 +12,12 @@ import {
   favNotFound,
   favStarHtml,
   isFavGroup,
+  loadBoardPins,
   loadFavColNames,
   loadFavourites,
   moveFavouriteInCollection,
   orderFavouritesByDistance,
+  pickFavStopUpcoming,
   resolveActiveFavCollection,
   resolveFavRouteStop,
   resolveFavStop,
@@ -174,12 +177,16 @@ function favouritesHtml() {
   return header + entries.map(({ fav: f, origIdx, colIdx, dist }, displayIdx) => {
     const resolved = f.kind === "stop" ? resolveFavStop(f) : null;
     const dir = f.kind === "stop" ? ((resolved ? groupRoutesText(resolved) : "") || f.dirTc || "") : "";
+    const pins = f.kind === "stop" && resolved ? loadBoardPins(resolved) : [];
+    const pinHint = pins.length
+      ? `<span class="accent bold" style="display:block;font-size:11px;margin-top:2px">📌 只睇心水：${esc(pins.join("、"))}</span>`
+      : "";
     const starFav = f.kind === "stop" && dir ? { ...f, dirTc: dir } : f;
     const distBadge = Number.isFinite(dist)
       ? `<span class="small accent bold" style="margin-left:6px">${dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${Math.round(dist)} 米`}</span>`
       : "";
     const main = f.kind === "stop"
-      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}`
+      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}${pinHint}`
       : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}${distBadge}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
     const reorderBtns = state.favReorderMode && entries.length > 1
       ? `<div class="favreorder"><button type="button" class="btn2" data-favmove="${colIdx}|-1" ${colIdx === 0 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移上" title="移上">↑</button><button type="button" class="btn2" data-favmove="${colIdx}|1" ${colIdx === entries.length - 1 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移下" title="移下">↓</button></div>`
@@ -220,9 +227,13 @@ async function loadFavouriteAlerts() {
         const g = resolveFavStop(f);
         if (g) {
           favStopNames.push(g.nameTc);
+          const gPins = loadBoardPins(g);
+          const gPinSet = new Set(gPins);
           for (const ri of store.groupRoutes[g.idx].keys()) {
             const r = store.ROUTES[ri];
-            if (r && !favRouteMap.has(r.routeUp)) favRouteMap.set(r.routeUp, r);
+            if (!r) continue;
+            if (gPinSet.size && !gPinSet.has(boardPinIdOf(r))) continue;
+            if (!favRouteMap.has(r.routeUp)) favRouteMap.set(r.routeUp, r);
           }
         }
       }
@@ -336,22 +347,31 @@ async function loadFavouriteLive(activeCol, { silent = false, force = false } = 
       } else {
         const g = resolveFavStop(f);
         if (!g) { zone.textContent = "搵唔到呢個車站，請移除再加入。"; return; }
-        const stopEntries = [...store.groupRoutes[g.idx].entries()]
+        const allStopEntries = [...store.groupRoutes[g.idx].entries()]
           .map(([routeIdx, info]) => ({ r: store.ROUTES[routeIdx], seq: info.seq, stopIdx: info.stopIdx }))
           .filter((e) => !(e.r.stopIdxs.length > 1 && e.seq >= e.r.stopIdxs.length));
+        const pins = loadBoardPins(g);
+        const pinSet = new Set(pins);
+        const pinnedEntries = pinSet.size
+          ? allStopEntries.filter((e) => pinSet.has(boardPinIdOf(e.r)))
+          : [];
+        const activePins = pinnedEntries.length ? pins : [];
+        const stopEntries = pinnedEntries.length ? pinnedEntries : allStopEntries;
         const results = await mapLimit(stopEntries, 8, async (e) => ({ ...e, eta: await liveEtasAtStop(e.r, store.STOPS[e.stopIdx]) }));
         if (gen !== favLiveGen || !document.getElementById(`favlive-${i}`)) return;
         const nowMs = Date.now();
-        const upcoming = results
-          .flatMap((x) => {
-            const list = freshEtas(x.eta.etas, nowMs);
-            const fl = annotateFirstLast(x.r, x.seq, list);
-            return list.map((e, idx) => ({ r: x.r, seq: x.seq, eta: e.eta, rmk: e.rmk, isLast: fl[idx]?.isLast }));
-          })
-          .sort((a, b) => a.eta.localeCompare(b.eta))
-          .filter((x, idx, arr) => arr.findIndex((y) => y.r.route === x.r.route && y.eta.slice(0, 16) === x.eta.slice(0, 16)) === idx)
-          .slice(0, 3);
-        if (!upcoming.length) { zone.textContent = "暫無班次資料 · 點按查看"; return; }
+        const flatItems = results.flatMap((x) => {
+          const list = freshEtas(x.eta.etas, nowMs);
+          const fl = annotateFirstLast(x.r, x.seq, list);
+          return list.map((e, idx) => ({ r: x.r, seq: x.seq, eta: e.eta, rmk: e.rmk, isLast: fl[idx]?.isLast }));
+        });
+        const upcoming = pickFavStopUpcoming(flatItems, activePins);
+        if (!upcoming.length) {
+          zone.textContent = activePins.length
+            ? `心水路線（${activePins.join("、")}）暫無班次 · 點按查看`
+            : "暫無班次資料 · 點按查看";
+          return;
+        }
         zone.innerHTML = upcoming.map((x, idx) =>
           `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block"><span class="routeno" style="font-size:15px;text-decoration:none">${esc(x.r.route)}</span> 往${esc(x.r.destTc)} · ${countdownText(x.eta, nowMs)}（${clockOf(x.eta)}）${x.isLast ? `<span class="badge last">尾班車</span>` : ""}</span>`
           + (x.isLast ? lastBusCountdownHtml(x.eta, true, undefined, x.r.route) : ""),

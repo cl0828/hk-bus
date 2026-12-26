@@ -1,13 +1,17 @@
-// Optional BYOK AI Bus-Stop Sign Recognition via free HK-accessible vision APIs:
-//   1) Mistral AI (Experiment free tier: mistral-small-latest / pixtral-12b-2409 — dedicated 1 req/s quota, CORS: *)
-//   2) OpenRouter (:free vision-only models — zero credit card, automatic fallback)
+// AI Bus-Stop Sign Recognition via free HK-accessible vision APIs:
+//   1) Built-in Free Cloudflare Workers AI (default — zero API key, 10,000 free Neurons/day, HK no-VPN)
+//   2) Optional BYOK Mistral AI (mistral-small-latest / pixtral-12b-2409)
+//   3) Optional BYOK OpenRouter (:free vision-only models)
 // User API keys stay strictly in device localStorage; photos are resized via canvas (EXIF/GPS stripped).
 
+import { TRAM_ETA_PROXY_URL } from "./constants.js";
 import { lsGet, lsSet } from "./storage.js";
 
 export const AI_KEY_STORAGE = "hkbus-openrouter-key";
 export const MISTRAL_KEY_STORAGE = "hkbus-mistral-key";
 export const AI_PROVIDER_STORAGE = "hkbus-ai-provider";
+
+export const CLOUDFLARE_VISION_URL = TRAM_ETA_PROXY_URL ? `${TRAM_ETA_PROXY_URL}/api/v1/vision-sign` : "";
 
 export const OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
 export const OPENROUTER_AUTH_URL = "https://openrouter.ai/api/v1/auth/key";
@@ -30,6 +34,7 @@ export const MISTRAL_VISION_MODELS = [
 ];
 
 export const AI_PROVIDER_LABEL = {
+  cloudflare: "免費內置 AI",
   mistral: "Mistral AI",
   openrouter: "OpenRouter",
 };
@@ -43,23 +48,30 @@ const SIGN_PROMPT = [
   "Rules: list every route number visible on the bus stop sign in uppercase; leave unknown fields empty; never invent routes or stop names not clearly visible.",
 ].join(" ");
 
+export function hasBuiltInAi() {
+  return Boolean(CLOUDFLARE_VISION_URL);
+}
+
 export function normalizeAiProvider(p) {
-  return p === "openrouter" ? "openrouter" : "mistral";
+  if (p === "openrouter" || p === "mistral" || p === "cloudflare") return p;
+  return hasBuiltInAi() ? "cloudflare" : "mistral";
 }
 
 export function detectKeyProvider(key, fallback = "mistral") {
   const s = String(key || "").trim();
   if (/^sk-or-/i.test(s)) return "openrouter";
-  return normalizeAiProvider(fallback);
+  return fallback === "openrouter" ? "openrouter" : "mistral";
 }
 
 export function getProviderApiKey(provider) {
-  const k = normalizeAiProvider(provider) === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
+  if (provider === "cloudflare") return "";
+  const k = provider === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
   return String(lsGet(k) || "").trim();
 }
 
 export function saveProviderApiKey(provider, key) {
-  const p = normalizeAiProvider(provider);
+  if (provider === "cloudflare") return "";
+  const p = provider === "openrouter" ? "openrouter" : "mistral";
   const storageKey = p === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
   const clean = String(key || "").trim();
   if (!clean) {
@@ -71,13 +83,16 @@ export function saveProviderApiKey(provider, key) {
 }
 
 export function clearProviderApiKey(provider) {
-  const storageKey = normalizeAiProvider(provider) === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
+  if (provider === "cloudflare") return;
+  const storageKey = provider === "openrouter" ? AI_KEY_STORAGE : MISTRAL_KEY_STORAGE;
   try { localStorage.removeItem(storageKey); } catch { /* ignore */ }
 }
 
 export function getAiProvider() {
   const stored = lsGet(AI_PROVIDER_STORAGE);
+  if (stored === "cloudflare" && hasBuiltInAi()) return "cloudflare";
   if (stored === "mistral" || stored === "openrouter") return stored;
+  if (hasBuiltInAi()) return "cloudflare";
   if (getProviderApiKey("mistral").length >= 12) return "mistral";
   if (getProviderApiKey("openrouter").length >= 12) return "openrouter";
   return "mistral";
@@ -102,11 +117,17 @@ export function hasAnyAiApiKey() {
   return getProviderApiKey("mistral").length >= 12 || getProviderApiKey("openrouter").length >= 12;
 }
 
+export function isAiReady() {
+  return hasBuiltInAi() || hasAnyAiApiKey();
+}
+
 export function activeAiProvider() {
-  const pref = getAiProvider();
-  if (getProviderApiKey(pref).length >= 12) return pref;
-  const alt = pref === "mistral" ? "openrouter" : "mistral";
-  if (getProviderApiKey(alt).length >= 12) return alt;
+  const stored = lsGet(AI_PROVIDER_STORAGE);
+  if (stored === "cloudflare" && hasBuiltInAi()) return "cloudflare";
+  if ((stored === "mistral" || stored === "openrouter") && getProviderApiKey(stored).length >= 12) return stored;
+  if (hasBuiltInAi()) return "cloudflare";
+  if (getProviderApiKey("mistral").length >= 12) return "mistral";
+  if (getProviderApiKey("openrouter").length >= 12) return "openrouter";
   return null;
 }
 
@@ -238,7 +259,35 @@ export async function testAiKey(provider, apiKey) {
 // Never retry OpenRouter on HTTP 429 (retrying immediately makes free-tier rate limits worse & wastes time).
 const RETRYABLE_OPENROUTER_CODES = new Set(["http_502", "http_503", "http_504", "http_400", "bad_parse", "timeout"]);
 const RETRYABLE_MISTRAL_CODES = new Set(["http_400", "http_404", "http_502", "http_503", "http_504", "bad_parse", "timeout"]);
-const FAILOVER_CODES = new Set(["http_502", "http_503", "http_504", "rate_limited", "timeout", "network", "bad_parse"]);
+const FAILOVER_CODES = new Set(["http_502", "http_503", "http_504", "rate_limited", "no_credit", "timeout", "network", "bad_parse"]);
+
+export async function recognizeSignWithCloudflare(bmp, crop = null, { timeoutMs = 15000 } = {}) {
+  if (!CLOUDFLARE_VISION_URL) return { ok: false, provider: "cloudflare", code: "no_key", detail: "", parsed: null };
+  const image = encodePhotoForAi(bmp, crop, 960);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(CLOUDFLARE_VISION_URL, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ image }),
+      signal: ctrl.signal,
+    });
+    const rawBody = await res.text().catch(() => "");
+    let json = null;
+    try { json = rawBody ? JSON.parse(rawBody) : null; } catch { /* ignore */ }
+    const errMsg = String(json?.error || "").trim();
+    if (res.status === 429) return { ok: false, provider: "cloudflare", code: "rate_limited", detail: errMsg, parsed: null };
+    if (!res.ok || !json?.ok) return { ok: false, provider: "cloudflare", code: `http_${res.status}`, detail: errMsg, parsed: null };
+    const parsed = parseAiSignResponse(json.text || "");
+    if (!parsed) return { ok: false, provider: "cloudflare", code: "bad_parse", detail: String(json.text || "").slice(0, 80), parsed: null };
+    return { ok: true, provider: "cloudflare", code: "ok", detail: "", parsed, model: json.model || "cloudflare-ai" };
+  } catch (e) {
+    return { ok: false, provider: "cloudflare", code: e?.name === "AbortError" ? "timeout" : "network", detail: String(e?.message || ""), parsed: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function callOpenAiCompatVision({ url, headers, payload, timeoutMs, provider }) {
   const ctrl = new AbortController();
@@ -384,19 +433,27 @@ export async function recognizeSignWithOpenRouter(bmp, crop = null, { timeoutMs 
   return lastRes;
 }
 
-// Unified AI entry point: tries active provider first, automatically fails over to secondary if both keys are saved.
+// Unified AI entry point: tries active provider first, automatically fails over across available providers
+// (built-in Cloudflare AI <-> saved BYOK Mistral/OpenRouter) on transient errors or quota/subscription blocks.
 export async function recognizeSignWithAi(bmp, crop = null, opts = {}) {
   const primary = activeAiProvider();
   if (!primary) return { ok: false, provider: null, code: "no_key", detail: "", parsed: null };
-  const run = (p) => (p === "mistral"
-    ? recognizeSignWithMistral(bmp, crop, opts)
-    : recognizeSignWithOpenRouter(bmp, crop, opts));
+  const run = (p) => {
+    if (p === "cloudflare") return recognizeSignWithCloudflare(bmp, crop, opts);
+    if (p === "mistral") return recognizeSignWithMistral(bmp, crop, opts);
+    return recognizeSignWithOpenRouter(bmp, crop, opts);
+  };
 
   const first = await run(primary);
   if (first.ok || !FAILOVER_CODES.has(first.code)) return first;
 
-  const secondary = primary === "mistral" ? "openrouter" : "mistral";
-  if (getProviderApiKey(secondary).length < 12) return first;
-  const second = await run(secondary);
-  return second.ok ? second : first;
+  const fallbacks = [];
+  if (primary !== "cloudflare" && hasBuiltInAi()) fallbacks.push("cloudflare");
+  if (primary !== "mistral" && getProviderApiKey("mistral").length >= 12) fallbacks.push("mistral");
+  if (primary !== "openrouter" && getProviderApiKey("openrouter").length >= 12) fallbacks.push("openrouter");
+  for (const fb of fallbacks) {
+    const next = await run(fb);
+    if (next.ok) return next;
+  }
+  return first;
 }

@@ -1,44 +1,15 @@
-import { APP_VERSION, BOARD_PIN_KEY, CO_LABEL } from "../constants.js";
+import { APP_VERSION, CO_LABEL } from "../constants.js";
 import { clearEtaCache, clocksHtml, etaStatusHtml, liveEtasAtStop } from "../eta.js";
 import { bindFareChips, boardingFare, excludedNote, fareChipRowHtml, fareText, fareTypeLabel, getFareType } from "../fares.js";
-import { bindFavStars, favStarHtml, updateStarButtonVisual } from "../favourites.js";
+import { bindFavStars, boardPinIdOf, favStarHtml, loadBoardPins, MAX_BOARD_PINS, saveBoardPins, updateStarButtonVisual } from "../favourites.js";
 import { addLocListener, drawMap, locGuidanceHtml, startLocWatch } from "../map.js";
 import { loadNotices, noticeHtml, noticesForRoute, suspendedSeqs } from "../notices.js";
 import { bindLiveSearch, bindRouteCards, searchFieldHtml } from "../search.js";
 import { lastEtaHtml, peakNowBanner, serviceLabel } from "../services.js";
 import { goBack, navigate, openBoard, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
-import { lsGet, lsSet } from "../storage.js";
 import { effTotalStops, groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, flat, freshEtas, isArrivingEta, mapLimit, specialLabel } from "../utils.js";
 import { footerHtml } from "./about.js";
-
-const MAX_BOARD_PINS = 4;
-
-function boardPinKeyOf(g) {
-  return `${g.nameTc}|${Math.round(g.lat * 1000)}|${Math.round(g.lng * 1000)}`;
-}
-
-function loadBoardPins(g) {
-  try {
-    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}"));
-    const arr = raw?.[boardPinKeyOf(g)];
-    return Array.isArray(arr) ? arr.slice(0, MAX_BOARD_PINS) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveBoardPins(g, pins) {
-  try {
-    const raw = JSON.parse(lsGet(BOARD_PIN_KEY, "{}")) || {};
-    const k = boardPinKeyOf(g);
-    if (pins.length) raw[k] = pins.slice(0, MAX_BOARD_PINS);
-    else delete raw[k];
-    const keys = Object.keys(raw);
-    if (keys.length > 40) delete raw[keys[0]];
-    lsSet(BOARD_PIN_KEY, JSON.stringify(raw));
-  } catch { /* ignore */ }
-}
 
 function boardRowHtml(row, viaTc, g) {
   const r = row.r, nowMs = Date.now();
@@ -133,7 +104,7 @@ function drawBoard(g, rows) {
   })();
   const pins = loadBoardPins(g);
   const pinSet = new Set(pins);
-  const pinIdOf = (r) => (r.co === "TRAM" ? r.destTc : r.routeUp);
+  const pinIdOf = boardPinIdOf;
   const allRouteNos = [...new Set(dedupRows.filter((r) => !r.terminus).map((r) => pinIdOf(r.r)))]
     .sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
 

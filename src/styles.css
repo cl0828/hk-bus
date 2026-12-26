@@ -752,6 +752,7 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
 .favmovecol button.on { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 .favalert { border: 1px solid var(--amber-border, #f59e0b); background: var(--amber-bg, rgba(245, 158, 11, .12)); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
 .favalert summary { cursor: pointer; font-weight: 800; font-size: 14px; color: var(--accent); list-style: none; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.favalert summary > span:last-child { white-space: nowrap; flex-shrink: 0; }
 .favalert summary::-webkit-details-marker { display: none; }
 
 /* v5.0: Smart HK Bus Route Keypad */

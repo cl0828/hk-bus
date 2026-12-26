@@ -530,7 +530,7 @@ export async function renderRouteDetail($app, routeIdx, highlightSeq, backLabel)
       zone.innerHTML = `<div class="bbi-panel">
         <button type="button" id="routebbibtn" class="bold small accent" style="width:100%;text-align:left;min-height:36px;display:flex;justify-content:space-between;align-items:center" aria-expanded="${bbiOpen}">
           <span>🏷️ 轉乘優惠（涵蓋 ${uniqueRoutes} 條路線 · 八達通）</span>
-          <span>${bbiOpen ? "收起 ▴" : "展開 ▾"}</span>
+          <span style="white-space:nowrap;flex-shrink:0">${bbiOpen ? "收起 ▴" : "展開 ▾"}</span>
         </button>
         ${bbiOpen ? `
           <input type="search" id="routebbifilter" value="${esc(bbiFilter)}" placeholder="篩選轉乘路線或轉車站（例如 89D、40X）" aria-label="篩選轉乘優惠路線" style="width:100%;margin-top:6px;padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)">
