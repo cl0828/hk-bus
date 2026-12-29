@@ -219,7 +219,288 @@ function alightRouteCardHtml(x) {
   return `<button type="button" class="card tapblock" data-alightroute="${x.idx}" aria-label="選擇路線 ${esc(x.route)} 往 ${esc(x.destTc)}" style="${state.alightRouteIdx === x.idx ? "border:2px solid var(--accent)" : ""}"><span class="routeno">${esc(x.route)}</span> ${esc(x.origTc)} → ${esc(x.destTc)}${badge}</button>`;
 }
 
+function alightModeToggleHtml() {
+  const m = state.alightMode || "bus";
+  return `<div class="seg seg2" id="alightmodebar" role="group" aria-label="落車提醒交通模式" style="margin:8px 0 12px">
+    <button type="button" data-almode="bus" class="${m === "bus" ? "on" : ""}" aria-pressed="${m === "bus"}">🚌 巴士／電車</button>
+    <button type="button" data-almode="mtr" class="${m === "mtr" ? "on" : ""}" aria-pressed="${m === "mtr"}">🚇 港鐵（地底適用）</button>
+  </div>`;
+}
+
+function bindAlightModeToggle($app) {
+  $app.querySelectorAll("[data-almode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const next = b.dataset.almode;
+      if (state.alightMode === next) return;
+      state.alightMode = next;
+      state.alightTracking = false;
+      releaseWakeLock();
+      triggerRender({ scrollTop: true });
+    });
+  });
+}
+
+async function renderMtrAlight($app) {
+  $app.innerHTML = `<h2>落車提醒</h2>${alightModeToggleHtml()}<div class="card"><p class="dim small" style="margin:0">載入港鐵路綫資料中…</p></div>${footerHtml()}`;
+  bindAlightModeToggle($app);
+  const mtrMod = await import("../mtr.js");
+  const loaded = await mtrMod.loadMtr();
+  if (state.tab !== "remind" || state.view.name !== "home" || state.alightMode !== "mtr") return;
+  if (!loaded) {
+    $app.innerHTML = `<h2>落車提醒</h2>${alightModeToggleHtml()}<p class="err">未能載入港鐵資料。</p>${footerHtml()}`;
+    bindAlightModeToggle($app);
+    return;
+  }
+
+  const lc = state.alightMtrLine || "TWL";
+  const lm = mtrMod.mtrLine(lc) || mtrMod.mtrLine("TWL");
+  const baseSeq = lm?.dirs?.UT || Object.values(lm?.dirs || {})[0] || [];
+  // Build full station list along line (incl. LMC/LHP branches if any)
+  const allLineCodes = [];
+  for (const arr of Object.values(lm?.dirs || {})) {
+    for (const c of arr) {
+      if (!allLineCodes.includes(c)) allLineCodes.push(c);
+      if (lc === "EAL" && c === "FOT" && mtrMod.mtrStation("RAC") && !allLineCodes.includes("RAC")) {
+        allLineCodes.push("RAC");
+      }
+    }
+  }
+  const fromCode = state.alightMtrFrom && allLineCodes.includes(state.alightMtrFrom) ? state.alightMtrFrom : baseSeq[0];
+  const toCode = state.alightMtrTo && allLineCodes.includes(state.alightMtrTo) && state.alightMtrTo !== fromCode
+    ? state.alightMtrTo
+    : (baseSeq[baseSeq.length - 1] !== fromCode ? baseSeq[baseSeq.length - 1] : baseSeq[0]);
+
+  // Compute exact ordered path along this line from fromCode -> toCode
+  let legStops = [];
+  for (const arr of Object.values(lm?.dirs || {})) {
+    const fi = arr.indexOf(fromCode), ti = arr.indexOf(toCode);
+    if (fi >= 0 && ti >= 0 && fi !== ti) {
+      legStops = fi < ti ? arr.slice(fi, ti + 1) : arr.slice(ti, fi + 1).reverse();
+      break;
+    }
+  }
+  if (!legStops.length && fromCode && toCode && fromCode !== toCode) {
+    const routerMod = await import("../mtr-router.js");
+    const j = routerMod.findMtrJourney(fromCode, toCode);
+    if (j?.legs?.length) legStops = j.legs.flatMap((l, i) => (i === 0 ? l.stops : l.stops.slice(1)));
+  }
+
+  const cumMin = [0];
+  for (let i = 1; i < legStops.length; i++) {
+    const step = mtrMod.mtrStore.edgeMap.get(`${lc}|${legStops[i - 1]}|${legStops[i]}`) ?? 3;
+    cumMin.push(cumMin[i - 1] + step);
+  }
+  const totalMin = cumMin[cumMin.length - 1] || 0;
+
+  if (state.alightTracking && legStops.length >= 2) {
+    acquireWakeLock();
+    startLocWatch();
+    if (!state.alightMtrStartMs) state.alightMtrStartMs = Date.now();
+    let delayNote = "";
+    let gpsSynced = false;
+
+    const paintMtrTrack = () => {
+      const elapsedMin = Math.max(0, (Date.now() - state.alightMtrStartMs) / 60000);
+      // Above-ground GPS auto-resync when accuracy <= 150m
+      const loc = getUserLoc();
+      if (loc && (loc.accuracy ?? 999) <= 150) {
+        let bestI = -1, bestD = 280;
+        legStops.forEach((c, i) => {
+          const st = mtrMod.mtrStation(c);
+          if (!st?.lat || !st?.lng) return;
+          const d = haversineM(loc.lat, loc.lng, st.lat, st.lng);
+          if (d < bestD) { bestD = d; bestI = i; }
+        });
+        if (bestI >= 0 && bestI >= (state.alightMtrCurIdx || 0)) {
+          state.alightMtrCurIdx = bestI;
+          state.alightMtrStartMs = Date.now() - cumMin[bestI] * 60000;
+          gpsSynced = true;
+        }
+      }
+      // Advance by elapsed official cumulative rideMin when underground / no GPS
+      let curIdx = state.alightMtrCurIdx || 0;
+      for (let i = curIdx; i < legStops.length; i++) {
+        if (elapsedMin >= cumMin[i] - 0.25) curIdx = i;
+      }
+      state.alightMtrCurIdx = curIdx;
+
+      const alightIdx = legStops.length - 1;
+      const curSt = mtrMod.mtrStation(legStops[curIdx]);
+      const nextSt = mtrMod.mtrStation(legStops[Math.min(alightIdx, curIdx + 1)]);
+      const alightSt = mtrMod.mtrStation(legStops[alightIdx]);
+      const stopsLeft = Math.max(0, alightIdx - curIdx);
+      const remMin = Math.max(0, Math.round(totalMin - elapsedMin));
+      const etaClock = clockOf(new Date(Date.now() + remMin * 60000));
+      const arrived = stopsLeft === 0;
+      const soon = stopsLeft === 1;
+      const bannerHtml = arrived
+        ? `<div class="flash">🔔 已到達「${esc(alightSt.tc)}站」，請落車！</div>`
+        : soon
+          ? `<div class="flash">⚠️ 準備落車！下一站就係「${esc(alightSt.tc)}站」</div>`
+          : "";
+
+      const root = document.getElementById("alighttrack");
+      const scrollEl = document.getElementById("al-scroll");
+      const prevScroll = scrollEl ? scrollEl.scrollTop : 0;
+      if (!root) {
+        $app.innerHTML = `<div id="alighttrack" style="position:fixed;inset:0;height:100dvh;z-index:1500;display:flex;flex-direction:column;background:var(--bg)" role="alert" aria-live="polite">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:calc(12px + env(safe-area-inset-top)) 20px 8px;border-bottom:1px solid var(--border);flex-shrink:0">
+            <button type="button" class="accent bold" id="al-back" style="min-height:36px;padding:4px 8px">← 返回</button>
+            <span class="mtr-pill" style="--mtr-c:${esc(lm.color)}">🚇 ${esc(lm.tc)}</span>
+          </div>
+          <div id="al-scroll" style="flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;padding:10px 20px 16px">
+            <div class="dim small" id="al-modebadge" style="margin-bottom:6px"></div>
+            <div id="al-delay"></div>
+            <div id="al-banner">${bannerHtml}</div>
+            <div class="card" style="text-align:center;margin:8px 0;padding:18px 14px">
+              <div class="dim small bold">估計而家車站</div>
+              <div id="al-cur" style="font-size:36px;font-weight:900;line-height:1.2;margin:6px 0">${esc(curSt.tc)}站</div>
+              <div class="dim small" style="margin-top:6px">下一站：<strong id="al-next" style="color:var(--fg)">${esc(nextSt.tc)}站</strong></div>
+              <div class="accent bold" id="al-rem" style="font-size:20px;margin-top:8px"></div>
+              <div class="dim small" id="al-eta" style="margin-top:3px"></div>
+            </div>
+            <p class="dim small" style="margin:8px 0 4px">點按任何車站即時校正（我而家喺呢個站）：</p>
+            <div id="al-stops"></div>
+          </div>
+          <div style="flex-shrink:0;padding:10px 20px calc(14px + env(safe-area-inset-bottom));border-top:1px solid var(--border);background:var(--bg)">
+            <button type="button" id="alightstop" aria-label="停止提醒" style="width:100%;min-height:60px;border-radius:14px;background:#b3261e;color:#fff;font-size:22px;font-weight:900">⏹ 停止提醒</button>
+          </div>
+        </div>`;
+        document.getElementById("al-back")?.addEventListener("click", () => {
+          state.alightTracking = false;
+          releaseWakeLock();
+          triggerRender({ scrollTop: true });
+        });
+        document.getElementById("alightstop")?.addEventListener("click", () => {
+          showStopAlightModal(lm.tc, `${alightSt.tc}站`, `${alightSt.tc}站`, true, () => {
+            state.alightTracking = false;
+            state.alightMtrStartMs = null;
+            state.alightMtrCurIdx = 0;
+            releaseWakeLock();
+            triggerRender({ scrollTop: true });
+          });
+        });
+      }
+      const modeEl = document.getElementById("al-modebadge");
+      if (modeEl) modeEl.textContent = gpsSynced ? "📡 地面段 GPS 已校正 ＋ 官方站距倒數" : "⏱️ 地底行程推算（冇 GPS 時按官方站距倒數；可點車站校正）";
+      const delayEl = document.getElementById("al-delay");
+      if (delayEl) delayEl.innerHTML = delayNote ? `<div class="peak" style="margin:4px 0;font-size:13px">${esc(delayNote)}</div>` : "";
+      const banEl = document.getElementById("al-banner");
+      if (banEl && banEl.innerHTML !== bannerHtml) banEl.innerHTML = bannerHtml;
+      const curEl = document.getElementById("al-cur");
+      if (curEl) curEl.textContent = `${curSt.tc}站`;
+      const nextEl = document.getElementById("al-next");
+      if (nextEl) nextEl.textContent = `${nextSt.tc}站`;
+      const remEl = document.getElementById("al-rem");
+      if (remEl) remEl.textContent = arrived ? "已到落車站！" : `仲有 ${stopsLeft} 個站到達「${alightSt.tc}站」`;
+      const etaEl = document.getElementById("al-eta");
+      if (etaEl) etaEl.textContent = arrived ? "" : `預計仲需約 ${remMin} 分鐘（約 ${etaClock} 到達）`;
+      const stopsEl = document.getElementById("al-stops");
+      if (stopsEl && stopsEl.getAttribute("data-idx") !== String(curIdx)) {
+        stopsEl.setAttribute("data-idx", String(curIdx));
+        stopsEl.innerHTML = legStops.map((c, idx) => {
+          const s = mtrMod.mtrStation(c);
+          const extra = idx === curIdx
+            ? "background:var(--accent);color:var(--on-accent);font-weight:900"
+            : idx === alightIdx
+              ? "border:2px solid var(--accent);font-weight:900"
+              : idx < curIdx
+                ? "color:var(--dim);text-decoration:line-through"
+                : "";
+          return `<button type="button" class="card tapblock" data-mtrresync="${idx}" style="padding:8px 12px;margin:6px 0;${extra}">${idx + 1}. ${esc(s?.tc || c)}站${idx === alightIdx ? " ← 落車站" : idx === curIdx ? " ← 而家" : `（+${cumMin[idx]} 分鐘）`}</button>`;
+        }).join("");
+        stopsEl.querySelectorAll("[data-mtrresync]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const ni = +b.dataset.mtrresync;
+            state.alightMtrCurIdx = ni;
+            state.alightMtrStartMs = Date.now() - cumMin[ni] * 60000;
+            paintMtrTrack();
+          });
+        });
+      }
+      if (scrollEl && prevScroll > 0) scrollEl.scrollTop = prevScroll;
+    };
+
+    // Live delay check once at start
+    mtrMod.fetchMtrSchedule(lc, fromCode).then((sc) => {
+      if (sc?.isdelay) {
+        delayNote = `⚠️ ${lm.tc}現時延誤中，請同時留意車廂廣播，並可隨時點按車站手動校正。`;
+        paintMtrTrack();
+      }
+    }).catch(() => {});
+
+    const timer = setInterval(() => {
+      if (state.alightTracking && state.tab === "remind" && state.alightMode === "mtr") paintMtrTrack();
+    }, 2000);
+    const unsub = addLocListener(() => {
+      if (state.alightTracking && state.tab === "remind" && state.alightMode === "mtr") paintMtrTrack();
+    });
+    registerCleanup(() => { clearInterval(timer); unsub(); releaseWakeLock(); });
+    paintMtrTrack();
+    return;
+  }
+
+  releaseWakeLock();
+  $app.innerHTML = `
+    <h2>落車提醒</h2>
+    ${alightModeToggleHtml()}
+    <p class="dim small" style="line-height:1.65">專為港鐵地底無 GPS 環境設計：按官方站距自動倒數，駛至地面路段（東鐵／屯馬／東涌等）自動以 GPS 校正，亦可隨時點車站 1-tap 校正（只畫面閃爍，冇聲）。</p>
+    <div class="card">
+      <label class="dim small bold" for="mtr-al-line">1. 揀港鐵路綫</label>
+      <select id="mtr-al-line" class="fullselect" style="margin-top:6px">
+        ${mtrMod.MTR_LINE_ORDER.map((code) => `<option value="${esc(code)}"${code === lc ? " selected" : ""}>${esc(mtrMod.mtrLine(code)?.tc || code)}（${esc(mtrMod.mtrLine(code)?.en || code)}）</option>`).join("")}
+      </select>
+      <label class="dim small bold" for="mtr-al-from" style="display:block;margin-top:10px">2. 上車站</label>
+      <select id="mtr-al-from" class="fullselect" style="margin-top:6px">
+        ${allLineCodes.map((c) => {
+          const s = mtrMod.mtrStation(c);
+          return `<option value="${esc(c)}"${c === fromCode ? " selected" : ""}>${esc(s?.tc || c)}站（${esc(c)}${s?.racecourseOnly ? " · 賽馬日" : ""}）</option>`;
+        }).join("")}
+      </select>
+      <label class="dim small bold" for="mtr-al-to" style="display:block;margin-top:10px">3. 落車站</label>
+      <select id="mtr-al-to" class="fullselect" style="margin-top:6px">
+        ${allLineCodes.filter((c) => c !== fromCode).map((c) => {
+          const s = mtrMod.mtrStation(c);
+          return `<option value="${esc(c)}"${c === toCode ? " selected" : ""}>${esc(s?.tc || c)}站（${esc(c)}${s?.racecourseOnly ? " · 賽馬日" : ""}）</option>`;
+        }).join("")}
+      </select>
+      ${legStops.length >= 2 ? `<p class="small bold accent" style="margin:10px 0 4px">共 ${legStops.length - 1} 個站 · 預計車程約 ${totalMin} 分鐘（${esc(mtrMod.mtrStation(fromCode)?.tc || fromCode)} → ${esc(mtrMod.mtrStation(toCode)?.tc || toCode)}）</p>` : ""}
+      <button type="button" class="wide" id="mtralightstart" ${legStops.length < 2 ? "disabled" : ""} style="margin-top:8px">▶ 已上車，開始港鐵落車提醒</button>
+    </div>
+    ${footerHtml()}`;
+
+  bindAlightModeToggle($app);
+  document.getElementById("mtr-al-line")?.addEventListener("change", (e) => {
+    state.alightMtrLine = e.target.value;
+    state.alightMtrFrom = null;
+    state.alightMtrTo = null;
+    triggerRender();
+  });
+  document.getElementById("mtr-al-from")?.addEventListener("change", (e) => {
+    state.alightMtrFrom = e.target.value;
+    triggerRender();
+  });
+  document.getElementById("mtr-al-to")?.addEventListener("change", (e) => {
+    state.alightMtrTo = e.target.value;
+    triggerRender();
+  });
+  document.getElementById("mtralightstart")?.addEventListener("click", () => {
+    state.alightMtrLine = lc;
+    state.alightMtrFrom = fromCode;
+    state.alightMtrTo = toCode;
+    state.alightMtrStartMs = Date.now();
+    state.alightMtrCurIdx = 0;
+    state.alightTracking = true;
+    window.scrollTo(0, 0);
+    triggerRender();
+  });
+}
+
 export function renderAlight($app) {
+  if (state.alightMode === "mtr") {
+    renderMtrAlight($app);
+    return;
+  }
   const setting = loadAlightSetting();
   const r = state.alightRouteIdx != null ? store.ROUTES[state.alightRouteIdx] : null;
   if (r && state.alightSeqSel != null && (state.alightSeqSel < 2 || (!state.alightTracking && isStopServiceEnded(r, state.alightSeqSel)))) {
@@ -239,6 +520,7 @@ export function renderAlight($app) {
   const hits = state.alightQuery.trim() ? searchRoutes(state.alightQuery).slice(0, 20) : [];
   $app.innerHTML = `
     <h2>落車提醒</h2>
+    ${alightModeToggleHtml()}
     <p class="dim small" style="line-height:1.65">上車後揀路線同落車站，畫面會大字顯示而家／下一站，接近落車站時畫面閃爍警告（只畫面，冇聲）。請保持 app 開住、畫面亮住；閂咗再開，設定會還原，撳「繼續提醒」再開 GPS。位置只喺你部手機用。</p>
     ${setting ? `<div class="card" style="border:2px solid var(--accent)"><p class="bold" style="margin:0">${state.alightJustSet ? "已設定落車提醒" : "已還原上次設定"}</p>
       <p>${esc(setting.route)} 往${esc(setting.destTc)} · 喺「${esc(setting.alightNameTc)}」落車</p>
@@ -308,7 +590,8 @@ export function renderAlight($app) {
         .join("");
       bindAlightRouteButtons();
     }
-    renderAlightKeypad();
+    bindAlightModeToggle($app);
+  renderAlightKeypad();
   };
   const renderAlightKeypad = () => {
     renderRouteKeypad(document.getElementById("alight-kp-zone"), {
@@ -323,8 +606,10 @@ export function renderAlight($app) {
     state.alightKeypadOpen = !state.alightKeypadOpen;
     ev.currentTarget.classList.toggle("on", state.alightKeypadOpen);
     ev.currentTarget.setAttribute("aria-expanded", String(state.alightKeypadOpen));
-    renderAlightKeypad();
+    bindAlightModeToggle($app);
+  renderAlightKeypad();
   });
+  bindAlightModeToggle($app);
   renderAlightKeypad();
   const input = document.getElementById("alight-q");
   if (input) {

@@ -96,7 +96,7 @@ function enforcePerColCap(list) {
   const counts = { work: 0, home: 0, other: 0 };
   const out = [];
   for (const raw of list) {
-    if (!raw || typeof raw.id !== "string" || (raw.kind !== "stop" && raw.kind !== "route-stop")) continue;
+    if (!raw || typeof raw.id !== "string" || (raw.kind !== "stop" && raw.kind !== "route-stop" && raw.kind !== "mtr-station")) continue;
     const col = favColOf(raw);
     if (counts[col] >= FAV_MAX) continue;
     counts[col]++;
@@ -161,6 +161,9 @@ export function setFavouriteCollection(origIdx, nextCol) {
 
 export function favCoordinates(f) {
   if (!f) return null;
+  if (f.kind === "mtr-station") {
+    return Number.isFinite(f.lat) && Number.isFinite(f.lng) ? { lat: f.lat, lng: f.lng } : null;
+  }
   if (f.kind === "stop") {
     const g = resolveFavStop(f);
     return g ? { lat: g.lat, lng: g.lng } : null;
@@ -182,9 +185,11 @@ export function orderFavouritesByDistance(favs, lat, lng) {
 }
 
 export const favLabel = (f) =>
-  f.kind === "stop"
-    ? (f.dirTc ? `${f.nameTc} · ${f.dirTc}` : f.nameTc)
-    : `${f.route} 往${f.destTc} · ${f.stopNameTc}`;
+  f.kind === "mtr-station"
+    ? `${f.nameTc}站（港鐵）`
+    : f.kind === "stop"
+      ? (f.dirTc ? `${f.nameTc} · ${f.dirTc}` : f.nameTc)
+      : `${f.route} 往${f.destTc} · ${f.stopNameTc}`;
 
 export function resolveFavStop(f) {
   const g = store.GROUPS[f.groupIdx];

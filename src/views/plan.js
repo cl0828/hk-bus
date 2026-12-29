@@ -21,7 +21,7 @@ import {
 import { roadGeometry } from "../routing.js";
 import { bindLiveSearch, bindRouteCards, findPlaces, searchFieldHtml, searchGroups } from "../search.js";
 import { firstLastBadges, lastBusCountdownHtml, lastBusMins, peakBanner, peakInputLabel, peakNowBanner } from "../services.js";
-import { openBoard, registerCleanup, state, triggerRender } from "../state.js";
+import { openBoard, openMtrStation, registerCleanup, state, triggerRender, navigate } from "../state.js";
 import { groupCode, groupRoutesText, store } from "../store.js";
 import { clockOf, coChips, esc, parseHktDateTimeLocal } from "../utils.js";
 import { districtRainAt, fetchWeather, getWeatherCache, signalBannerHtml, trafficHtml } from "../weather.js";
@@ -47,10 +47,16 @@ function placeHasDistinctEn(p) {
 
 function endpointPickerHtml(id, label, ep, text) {
   if (ep) {
-    const labelText = ep.type === "place" ? `📍 ${ep.place.nameTc}（所有車站）` : store.GROUPS[ep.idx].nameTc;
-    const sub = ep.type === "place"
-      ? (placeHasDistinctEn(ep.place) ? `${ep.place.nameEn} · 系統會比較附近全部車站` : "系統會比較附近全部車站")
-      : store.GROUPS[ep.idx].nameEn;
+    const labelText = ep.type === "mtr"
+      ? `🚇 ${ep.nameTc || `${ep.code}站`}`
+      : ep.type === "place"
+        ? `📍 ${ep.place.nameTc}（所有車站）`
+        : store.GROUPS[ep.idx].nameTc;
+    const sub = ep.type === "mtr"
+      ? `港鐵站（${ep.code}）· 自動比較港鐵、巴士及電車`
+      : ep.type === "place"
+        ? (placeHasDistinctEn(ep.place) ? `${ep.place.nameEn} · 系統會比較附近全部車站` : "系統會比較附近全部車站")
+        : store.GROUPS[ep.idx].nameEn;
     return `<div style="margin:10px 0"><div class="dim small bold">${label}</div>
       <div class="card" style="display:flex;align-items:center;gap:10px">
         <div style="flex:1;min-width:0"><span class="bold">${esc(labelText)}</span>${ep.type === "group" ? coChips(store.GROUPS[ep.idx].cos) : ""}
@@ -62,9 +68,15 @@ function endpointPickerHtml(id, label, ep, text) {
     ? `<button type="button" class="iconbtn" id="from-gps" aria-label="使用目前位置作為起點"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">目前位置</span></button>`
     : "";
   return `<div style="margin:10px 0"><label class="dim small bold" for="${id}">${label}</label>
-    <div class="searchrow">${searchFieldHtml(id, "車站、電車站編號或地點（如 時代廣場、76W）", text || "", label)}${gpsBtn}</div>
+    <div class="searchrow">${searchFieldHtml(id, "車站、港鐵站、電車站編號或地點（如 金鐘、時代廣場）", text || "", label)}${gpsBtn}</div>
     ${id === "from" ? `<div id="from-gps-msg"></div>` : ""}
     <div id="${id}-list" class="picklist"></div></div>`;
+}
+
+let cachedMtrMod = null;
+function ensureMtrPickerMod() {
+  if (cachedMtrMod) return Promise.resolve(cachedMtrMod);
+  return import("../mtr.js").then(async (m) => { await m.loadMtr(); cachedMtrMod = m; return m; }).catch(() => null);
 }
 
 function renderPickerSuggestions(id, setEp, setText) {
@@ -73,21 +85,37 @@ function renderPickerSuggestions(id, setEp, setText) {
   if (!input || !list) return;
   const q = input.value.trim();
   if (!q) { list.innerHTML = ""; return; }
+  if (!cachedMtrMod) {
+    ensureMtrPickerMod().then((m) => { if (m && document.getElementById(id)?.value.trim() === q) renderPickerSuggestions(id, setEp, setText); });
+  }
+  const mtrHits = cachedMtrMod ? cachedMtrMod.searchMtrStations(q, 4) : [];
   const { place, candidates } = findPlaces(q);
   const found = searchGroups(q);
-  const groups = found.groups.slice(0, 12);
-  if (!place && !candidates.length && !groups.length) {
+  const groups = found.groups.slice(0, 10);
+  if (!mtrHits.length && !place && !candidates.length && !groups.length) {
     list.innerHTML = `<p class="dim small">找不到「${esc(q)}」相關車站或地點，請試其他名稱。</p>`;
     return;
   }
   list.innerHTML =
-    (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}比較附近 600 米內車站</span></button>` : "")
+    mtrHits.map((st) => `<button data-mtrpick="${esc(st.code)}" aria-label="選擇港鐵 ${esc(st.tc)}站"><span class="kindbadge">港鐵站</span><span class="bold">🚇 ${esc(st.tc)}站</span><span class="dim small" style="margin-left:4px">${esc(st.code)}</span><span class="enname" style="display:block">${esc(st.en)}</span></button>`).join("")
+    + (place ? `<button data-place="${esc(place.id)}" aria-label="選擇地點 ${esc(place.nameTc)}（所有車站），由系統揀最適合車站"><span class="bold accent">📍 ${esc(place.nameTc)}（所有車站）</span><span class="dim small" style="display:block">${placeHasDistinctEn(place) ? `${esc(place.nameEn)} · ` : ""}比較附近 600 米內車站</span></button>` : "")
     + candidates.map((pl) => `<button data-place="${esc(pl.id)}" aria-label="選擇地點 ${esc(pl.nameTc)}（所有車站）"><span class="bold accent">📍 ${esc(pl.nameTc)}（所有車站）</span></button>`).join("")
     + (found.fuzzy && groups.length ? `<p class="dim small">相近名稱嘅車站：</p>` : "")
     + groups.map((g) => {
       const code = g.cos.includes("TRAM") ? groupCode(g) : null;
       return `<button data-group="${g.idx}" aria-label="選擇車站 ${esc(g.nameTc)}">${isFavGroup(g) ? favBadgeHtml() : ""}<span class="bold">${esc(g.nameTc)}</span>${code ? `<span class="tramcode">${esc(code)}</span>` : ""}${coChips(g.cos)}<span class="enname" style="display:block">${esc(g.nameEn)}</span><span class="dim small" style="display:block">${esc(groupRoutesText(g))}</span></button>`;
     }).join("");
+  list.querySelectorAll("[data-mtrpick]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const st = cachedMtrMod?.mtrStation(b.dataset.mtrpick);
+      if (!st) return;
+      const ep = { type: "mtr", code: st.code, nameTc: `${st.tc}站`, nameEn: st.en, lat: st.lat, lng: st.lng };
+      setEp(ep);
+      setText(endpointNameTc(ep));
+      triggerRender();
+      if (state.planFrom && state.planTo) runPlan();
+    });
+  });
   list.querySelectorAll("[data-group]").forEach((b) => {
     b.addEventListener("click", () => {
       const ep = { type: "group", idx: +b.dataset.group };
@@ -195,7 +223,10 @@ function planCompareHtml(shown) {
   const a = shown[ia], b = shown[ib];
   if (!state.compareOpen || !a || !b) return "";
   const labelA = `方案 ${ia + 1}`, labelB = `方案 ${ib + 1}`;
-  const routesOf = (o) => o.legs.filter((l) => l.kind === "bus").map((l) => (l.r.co === "TRAM" ? `電車（往${l.r.destTc}）` : l.r.route)).join(" → ") || "步行直達";
+  const routesOf = (o) => o.legs
+    .filter((l) => l.kind === "bus" || l.kind === "mtr")
+    .map((l) => (l.kind === "mtr" ? `港鐵 ${l.lineTc}` : l.r.co === "TRAM" ? `電車（往${l.r.destTc}）` : l.r.route))
+    .join(" → ") || "步行直達";
   const walkOf = (o) => o.legs.filter((l) => l.kind === "walk").reduce((sum, l) => sum + (l.distM || 0), 0);
   const fareA = netFareOfPlanOption(a), fareB = netFareOfPlanOption(b);
   const nearTie = Math.abs(a.totalMin - b.totalMin) <= 2;
@@ -270,6 +301,7 @@ function planCompareHtml(shown) {
 }
 
 function planCardHtml(opt, index, shown) {
+  const transitLegs = opt.legs.filter((l) => l.kind === "bus" || l.kind === "mtr");
   const busLegs = opt.legs.filter((l) => l.kind === "bus");
   const walkLegs = opt.legs.filter((l) => l.kind === "walk" && l.walkKind === "transfer");
   const startWalk = opt.legs.find((l) => l.kind === "walk" && l.walkKind === "place-start");
@@ -292,27 +324,29 @@ function planCardHtml(opt, index, shown) {
   }
   if (!opt.walkOnly && startWalk) tags.push(`<span class="tag">🚶 步行去上車站${startWalk.distM != null ? ` · 約 ${startWalk.distM} 米` : ""}${startWalk.walkMin != null ? ` · ${startWalk.walkMin} 分鐘` : ""}</span>`);
   if (!opt.walkOnly && endWalk) tags.push(`<span class="tag">🚶 步行去目的地${endWalk.distM != null ? ` · 約 ${endWalk.distM} 米` : ""}${endWalk.walkMin != null ? ` · ${endWalk.walkMin} 分鐘` : ""}</span>`);
+  if (opt.mtrBusFreeNote) tags.push(`<span class="tag green">🏷️ ${esc(opt.mtrBusFreeNote)}</span>`);
+  if (opt.mtrFareInfo?.promoLabel) tags.push(`<span class="tag green">${esc(opt.mtrFareInfo.promoLabel)}</span>`);
   if (busLegs[0]?.isFirst) tags.push(`<span class="tag green">頭班車</span>`);
-  if (busLegs.some((l) => l.isLast)) tags.push(`<span class="tag red">尾班車 · 錯過就冇車</span>`);
+  if (transitLegs.some((l) => l.isLast)) tags.push(`<span class="tag red">尾班車 · 錯過就冇車</span>`);
   if (opt.noticeWarnings.some((w) => w.kind === "suspended")) tags.push(`<span class="tag red">⚠️ 車站暫停使用</span>`);
-  else if (opt.noticeWarnings.length) tags.push(`<span class="tag amber">⚠️ 車站通告</span>`);
+  else if (opt.noticeWarnings.length) tags.push(`<span class="tag amber">⚠️ 服務提示／通告</span>`);
   if (opt.late) tags.push(`<span class="tag red">未能準時到達</span>`);
   if (opt.rainWalk) tags.push(`<span class="tag ${state.planResult?.walkWeather?.kind === "hot" ? "amber" : "green"}">${esc(state.planResult?.walkWeather?.walkTagTc || "落雨需步行轉乘")}</span>`);
   const buffers = transferBuffers(opt);
   const tightBuffer = buffers.find((b) => b != null && b < 3);
   if (tightBuffer != null) tags.push(`<span class="tag amber">⚠️ 轉車時間緊迫 · 緩衝約 ${tightBuffer} 分鐘</span>`);
 
-  const firstLeg = busLegs[0], lastLeg = busLegs[busLegs.length - 1];
+  const firstLeg = transitLegs[0], lastLeg = transitLegs[transitLegs.length - 1];
   const transferLine = opt.transfers > 0
-    ? busLegs.slice(0, -1).map((l, i) => {
-        const next = busLegs[i + 1];
+    ? transitLegs.slice(0, -1).map((l, i) => {
+        const next = transitLegs[i + 1];
         const label = opt.transfers >= 2 ? `第${["一", "二"][i] || i + 1}次轉車` : "轉車";
         const buf = buffers[i];
         const bufText = buf != null ? `（緩衝約 ${buf} 分鐘${buf < 3 ? "，時間緊迫" : ""}）` : "";
         return (next && next.boardTc !== l.alightTc ? `${label}：${l.alightTc} → ${next.boardTc}` : `${label}：${l.alightTc}`) + bufText;
       }).join(" · ")
     : "";
-  const lastLegs = busLegs.filter((l) => l.isLast && l.dep && lastBusMins(l.dep.toISOString(), true) != null);
+  const lastLegs = transitLegs.filter((l) => l.isLast && l.dep && lastBusMins(l.dep.toISOString(), true) != null);
   const optKey = planOptionKey(opt);
   const checked = state.compareKeys.includes(optKey);
   const disabled = state.compareKeys.length >= 2 && !checked;
@@ -320,7 +354,7 @@ function planCardHtml(opt, index, shown) {
   const totalConverted = netFareOfPlanOption(opt);
 
   return `<div class="card" data-plan-card="${index}" id="plan-card-${index}">
-    ${shown.length > 1 ? `<label class="cmpcheck"><input type="checkbox" data-compare="${index}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} aria-label="比較呢個方案（${esc(busLegs.map((l) => l.r.route).join(" 轉 "))}，${clockOf(opt.depart)} 出發）">比較${disabled ? `<span class="dim small" style="font-weight:400">（已揀 2 個）</span>` : ""}</label>` : ""}
+    ${shown.length > 1 ? `<label class="cmpcheck"><input type="checkbox" data-compare="${index}" ${checked ? "checked" : ""} ${disabled ? "disabled" : ""} aria-label="比較呢個方案（${esc(transitLegs.map((l) => (l.kind === "mtr" ? l.lineTc : l.r.route)).join(" 轉 "))}，${clockOf(opt.depart)} 出發）">比較${disabled ? `<span class="dim small" style="font-weight:400">（已揀 2 個）</span>` : ""}</label>` : ""}
     <div aria-label="方案特點">${tags.join("")}</div>
     ${lastLegs.map((l) => lastBusCountdownHtml(l.dep.toISOString(), true, "開出")).join("")}
     <div class="planhead">
@@ -330,7 +364,9 @@ function planCardHtml(opt, index, shown) {
     ${bbiBadgeHtml(bbi)}
     <p class="small" style="margin:2px 0">出發至到達約 ${opt.durationMin} 分鐘${opt.waitMin > 0 ? `<span class="dim"> · 連出發前等車合共約 ${opt.totalMin} 分鐘（等車約 ${opt.waitMin} 分鐘）</span>` : ""}</p>
     <p class="small" style="margin:4px 0">
-      ${busLegs.map((l, i) => `${i > 0 ? `<span class="dim"> → </span>` : ""}<button data-route="${l.routeIdx}" data-seq="${l.boardSeq}" style="min-height:0" aria-label="路線 ${esc(l.r.route)}，查看沿途車站"><span class="routeno" style="font-size:17px">${esc(l.r.route)}</span></button>${l.r.co === "TRAM" ? `<span class="co co-TRAM">${l.r.bound === "E" ? "東行" : "西行"}</span><span class="dim small" style="margin-left:4px">往${esc(l.r.destTc)}</span>` : coChips(l.r.cos)}`).join("")}
+      ${transitLegs.map((l, i) => `${i > 0 ? `<span class="dim"> → </span>` : ""}${l.kind === "mtr"
+        ? `<button type="button" data-planmtr="${esc(l.fromCode)}" style="min-height:0;padding:0;vertical-align:middle"><span class="mtr-pill" style="--mtr-c:${esc(l.color)}">🚇 ${esc(l.lineTc)}</span></button>`
+        : `<button data-route="${l.routeIdx}" data-seq="${l.boardSeq}" style="min-height:0" aria-label="路線 ${esc(l.r.route)}，查看沿途車站"><span class="routeno" style="font-size:17px">${esc(l.r.route)}</span></button>${l.r.co === "TRAM" ? `<span class="co co-TRAM">${l.r.bound === "E" ? "東行" : "西行"}</span><span class="dim small" style="margin-left:4px">往${esc(l.r.destTc)}</span>` : coChips(l.r.cos)}`}`).join("")}
       <span class="dim" style="display:block;overflow-wrap:anywhere">${opt.walkOnly
         ? `🚶 由「${esc(opt.legs[0].boardTc)}」行去「${esc(opt.legs[0].alightTc)}」 · 約 ${opt.legs[0].distM} 米 · 約 ${opt.legs[0].walkMin} 分鐘`
         : `${esc(firstLeg.boardTc)} 上車 · ${esc(lastLeg.alightTc)} 落車`}</span>
@@ -338,11 +374,12 @@ function planCardHtml(opt, index, shown) {
       ${startWalk ? `<span class="bold" style="display:block;overflow-wrap:anywhere">🚶 ${clockOf(opt.depart)} 開始步行：由「${esc(startWalk.boardTc)}」行去「${esc(startWalk.alightTc)}」上車 · 約 ${startWalk.distM} 米 · 約 ${startWalk.walkMin} 分鐘${startWalk.walkBasis !== "routed" ? "（估算）" : ""}</span>` : ""}
       ${endWalk ? `<span class="bold" style="display:block;overflow-wrap:anywhere">🚶 喺「${esc(endWalk.boardTc)}」落車，再行去「${esc(endWalk.alightTc)}」 · 約 ${endWalk.distM} 米 · 約 ${endWalk.walkMin} 分鐘${endWalk.walkBasis !== "routed" ? "（估算）" : ""}</span>` : ""}
     </p>
+    ${opt.firstClass ? `<div class="mtr-firstclass small" style="margin:6px 0">🎫 東鐵頭等合計 <strong>$${opt.firstClass.totalFare.toFixed(1)}</strong> <span class="dim">（+${opt.firstClass.premium.toFixed(1)} · ${esc(opt.firstClass.ealFromTc)}→${esc(opt.firstClass.ealToTc)}）</span></div>` : ""}
     ${opt.nextDeps.length > 1 ? `<div class="deps">${opt.nextDeps.map((d, i) => {
       const gap = i > 0 ? Math.round((d.getTime() - opt.nextDeps[i - 1].getTime()) / 60000) : 0;
       return `<div>${i === 0 ? "班次 " : "&emsp;&emsp;"}${clockOf(d)}${i === 0 ? ` · ${basisLabel}` : ` <span class="gap">（+${gap} 分鐘）</span>`}${firstLastBadges(opt.nextDepFlags[i])}</div>`;
     }).join("")}</div>` : ""}
-    ${opt.noticeWarnings.map((w) => `<p class="small bold ${w.kind === "suspended" ? "red-text" : "warn-text"}" role="alert">⚠️ ${w.kind === "suspended" ? `上／落車站「${esc(w.stopTc || "")}」暫停使用（${esc(w.route)}），請改用其他車站` : w.kind === "relocated" ? `上／落車站「${esc(w.stopTc || "")}」已遷移（${esc(w.route)}），留意新位置` : `${esc(w.route)} 沿途改道`}，展開詳情查看通告。</p>`).join("")}
+    ${opt.noticeWarnings.map((w) => `<p class="small bold ${w.kind === "suspended" ? "red-text" : "warn-text"}" role="alert">⚠️ ${esc(w.summaryTc || `${w.route} 有特別通告`)}</p>`).join("")}
     ${opt.trafficAlerts.length ? `<p class="small red-text" role="alert">沿途有交通消息（${esc(opt.trafficAlerts.map((a) => a.headingTc).join("、"))}），展開詳情查看。</p>` : ""}
     <button class="accent bold small" data-detail="${index}" aria-expanded="false">詳情（地圖、每程車費、轉乘、步行）</button>
     <div id="plandetail-${index}"></div>
@@ -392,6 +429,9 @@ function bindPlanCards() {
   const zone = document.getElementById("planresults");
   if (!zone || !state.planResult?._shown) return;
   bindRouteCards(zone, "返回行程規劃");
+  zone.querySelectorAll("[data-planmtr]").forEach((b) => {
+    b.addEventListener("click", () => openMtrStation(b.dataset.planmtr, "返回行程規劃"));
+  });
   zone.querySelectorAll("[data-compare]").forEach((cb) => {
     cb.addEventListener("change", () => {
       const i = +cb.dataset.compare;
@@ -439,6 +479,7 @@ function bindPlanCards() {
       }
       detail.innerHTML = `<p class="dim small">載入地圖同詳情中…</p>`;
       const busLegs = opt.legs.filter((l) => l.kind === "bus");
+      const mtrLegs = opt.legs.filter((l) => l.kind === "mtr");
       const lines = [], legend = [];
       for (let i = 0; i < busLegs.length; i++) {
         const leg = busLegs[i];
@@ -451,6 +492,14 @@ function bindPlanCards() {
         const segments = await roadGeometry(points);
         for (const seg of segments) lines.push({ path: seg.path, color: LEG_COLORS[i % 3], dashed: seg.basis === "straight", weight: 5 });
         legend.push(`<span><span class="sw" style="background:${LEG_COLORS[i % 3]}"></span>${esc(r.route)}</span>`);
+      }
+      if (mtrLegs.length) {
+        const mtrMod = await ensureMtrPickerMod();
+        for (const ml of mtrLegs) {
+          const pts = (ml.stops || []).map((c) => mtrMod?.mtrStation(c)).filter((s) => s?.lat && s?.lng).map((s) => [s.lat, s.lng]);
+          if (pts.length >= 2) lines.push({ path: pts, color: ml.color || "#53B7E8", dashed: false, weight: 5 });
+          legend.push(`<span><span class="sw" style="background:${esc(ml.color || "#53B7E8")}"></span>🚇 ${esc(ml.lineTc)}</span>`);
+        }
       }
       if (!document.getElementById(`plandetail-${idx}`)) return;
       for (const leg of opt.legs.filter((l) => l.kind === "walk")) {
@@ -479,11 +528,18 @@ function bindPlanCards() {
         <div>${pins.map((p) => `<div class="small"><span class="seq">${esc(p.label)}</span> ${esc(p.title)}</div>`).join("")}</div>
         <div style="margin-top:10px">${opt.legs.map((leg) => leg.kind === "walk"
           ? `<div class="walkleg">${leg.walkKind === "walk-only" ? `步行直達（${walkSummary(leg)}）` : leg.walkKind === "place-start" ? `由地點步行去上車站（${walkSummary(leg)}）` : leg.walkKind === "place-end" ? `落車後步行去地點（${walkSummary(leg)}）` : `步行轉乘（${walkSummary(leg)}）`}：${leg.boardGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.boardGroupIdx}">${esc(leg.boardTc)}</button>` : esc(leg.boardTc)} → ${leg.alightGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.alightGroupIdx}">${esc(leg.alightTc)}</button>` : esc(leg.alightTc)} <a href="https://www.google.com/maps/dir/?api=1&origin=${leg.boardLat},${leg.boardLng}&destination=${leg.alightLat},${leg.alightLng}&travelmode=walking" target="_blank" rel="noopener noreferrer" class="bold" style="display:block;margin-top:4px;width:fit-content">步行導航 ↗</a></div>`
-          : `<div class="leg">
+          : leg.kind === "mtr"
+            ? `<div class="leg" style="border-left:4px solid ${esc(leg.color || "#53B7E8")};padding-left:10px">
+                <button type="button" data-planmtr="${esc(leg.fromCode)}" style="min-height:0;padding:0"><span class="mtr-pill" style="--mtr-c:${esc(leg.color || "#53B7E8")}">🚇 ${esc(leg.lineTc)}</span></button>
+                <span class="dim small">${clockOf(leg.dep)} 上車${leg.plat ? `（${esc(leg.plat)}號月台 · 往${esc(leg.dirDestTc)}）` : `（往${esc(leg.dirDestTc)}）`}</span>
+                ${leg.isLast ? `<span class="badge last">尾班車</span>` : ""}
+                <div>${esc(leg.boardTc)} → ${esc(leg.alightTc)} · ${clockOf(leg.arr)} 到達 · ${leg.stopsTravelled} 站（約 ${leg.rideMin} 分鐘） <button type="button" class="btn2 alight-mini" data-mtralight="${esc(leg.lineCode)}|${esc(leg.fromCode)}|${esc(leg.toCode)}" aria-label="設定港鐵 ${esc(leg.lineTc)} 喺${esc(leg.alightTc)}落車提醒">落車提醒</button></div>
+              </div>`
+            : `<div class="leg">
               <button data-route="${leg.routeIdx}" data-seq="${leg.boardSeq}" style="min-height:0" aria-label="路線 ${esc(leg.r.route)}，查看沿途車站"><span class="routeno">${esc(leg.r.route)}</span></button>${leg.r.co === "TRAM" ? `<span class="co co-TRAM">${leg.r.bound === "E" ? "東行" : "西行"}</span>` : coChips(leg.r.cos)}
               <span class="dim small">${clockOf(leg.dep)} 上車${leg.basis === "scheduled" ? "（時間表預估）" : ""}</span>
               ${leg.isFirst ? `<span class="badge first">頭班車</span>` : ""}${leg.isLast ? `<span class="badge last">尾班車</span>` : ""}
-              ${leg.fare != null ? `<span style="float:right">${fareText(leg.fare, leg.r.route, leg.r.co)}${excludedNote(leg.r.route, leg.r.co) ? ` <span class="small warn-text bold">${excludedNote(leg.r.route, leg.r.co)}</span>` : ""} <span class="dim small">${leg.fareKind === "sectional" ? (leg.fareTapOut ? "分段 · 需落車再拍卡" : "分段") : leg.fareKind === "sectional-estimate" ? "分段估算" : leg.fareKind === "cap" ? "上限估算" : "全程估算"}</span></span>` : ""}
+              ${leg.fare != null ? `<span style="float:right">${leg.mtrFreeTransfer ? "$0.0（免費轉乘）" : fareText(leg.fare, leg.r.route, leg.r.co)}${!leg.mtrFreeTransfer && excludedNote(leg.r.route, leg.r.co) ? ` <span class="small warn-text bold">${excludedNote(leg.r.route, leg.r.co)}</span>` : ""} <span class="dim small">${leg.fareKind === "sectional" ? (leg.fareTapOut ? "分段 · 需落車再拍卡" : "分段") : leg.fareKind === "sectional-estimate" ? "分段估算" : leg.fareKind === "cap" ? "上限估算" : "全程估算"}</span></span>` : ""}
               <div>${leg.boardGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.boardGroupIdx}">${esc(leg.boardTc)}</button>` : esc(leg.boardTc)} → ${leg.alightGroupIdx != null ? `<button class="stopname" style="font-size:15px;min-height:0" data-board="${leg.alightGroupIdx}">${esc(leg.alightTc)}</button>` : esc(leg.alightTc)} · ${clockOf(leg.arr)} 落車 · ${leg.stopsTravelled} 站${leg.alightSeq ? ` <button type="button" class="btn2 alight-mini" data-alight="${leg.routeIdx}|${leg.alightSeq}" aria-label="設定 ${esc(leg.r.route)} 喺${esc(leg.alightTc)}落車提醒">落車提醒</button>` : ""}</div>
               ${leg.isLast ? `<div class="small bold red-text" role="alert">呢班係 ${esc(leg.r.route)} 今日嘅尾班車，錯過咗就冇車，請預早到站。${lastBusCountdownHtml(leg.dep.toISOString(), true, "開出")}</div>` : ""}
             </div>`).join("")}
@@ -497,6 +553,19 @@ function bindPlanCards() {
       document.getElementById(`jreset-${idx}`)?.addEventListener("click", () => handle?.refit());
       bindRouteCards(detail, "返回行程規劃");
       bindAlightButtons(detail);
+      detail.querySelectorAll("[data-planmtr]").forEach((bb) => {
+        bb.addEventListener("click", () => openMtrStation(bb.dataset.planmtr, "返回行程規劃"));
+      });
+      detail.querySelectorAll("[data-mtralight]").forEach((bb) => {
+        bb.addEventListener("click", () => {
+          const [lc, fc, tc] = bb.dataset.mtralight.split("|");
+          state.alightMode = "mtr";
+          state.alightMtrLine = lc;
+          state.alightMtrFrom = fc;
+          state.alightMtrTo = tc;
+          navigate({ name: "home" }, "remind");
+        });
+      });
       detail.querySelectorAll("[data-board]").forEach((bb) =>
         bb.addEventListener("click", () => openBoard(+bb.dataset.board, "返回行程規劃", true)),
       );
@@ -570,6 +639,7 @@ export async function runPlan() {
       planTo: state.planTo,
       planMode: state.planMode,
       planTimeVal: state.planTimeVal,
+      planModes: state.planModes,
     });
     if (seq !== state.planRunSeq) return;
     const peakLabel = state.planMode === "now" ? null : peakInputLabel(state.planTimeVal);
@@ -623,8 +693,8 @@ export function renderPlan($app) {
   $app.innerHTML = `
     ${peakNowBanner()}
     ${planSubModeToggleHtml()}
-    <h2>由起點搵最佳巴士／電車</h2>
-    <p class="dim small">起點同目的地可以揀巴士／電車站，或者揀「地點（所有車站）」— 系統會比較附近全部車站，話你知去邊個站上／落車。</p>
+    <h2>由起點搵最佳巴士／港鐵／電車</h2>
+    <p class="dim small">起點同目的地可以揀巴士／港鐵／電車站，或者揀「地點（所有車站）」— 系統會自動比較附近全部交通工具，亦可自選只搭特定交通工具。</p>
     ${endpointPickerHtml("from", "起點站", state.planFrom, state.planFromText)}
     <div style="text-align:center"><button class="btn2 accent" id="swap" aria-label="交換起點和目的地">⇅ 交換</button></div>
     ${endpointPickerHtml("to", "目的地站", state.planTo, state.planToText)}
@@ -638,8 +708,12 @@ export function renderPlan($app) {
       ${[["fastest", "最快"], ["cheapest", "最平"], ["transfers", "最少轉乘"]].map(([s, label]) =>
         `<button data-sort="${s}" class="${state.planSort === s ? "on" : ""}" aria-pressed="${state.planSort === s}">${label}</button>`).join("")}
     </div>
+    <div class="modefilter" role="group" aria-label="交通工具篩選">
+      ${[["bus", "🚌 巴士"], ["mtr", "🚇 港鐵"], ["tram", "🚋 電車"]].map(([k, label]) =>
+        `<button type="button" data-planmode="${k}" class="${state.planModes[k] ? "on" : ""}" aria-pressed="${state.planModes[k]}">${label}</button>`).join("")}
+    </div>
     <div id="planweather">${planWeatherHtml()}</div>
-    ${(!state.planFrom || !state.planTo) && !state.planPending ? `<p class="dim small" role="status">${state.planFrom ? "揀埋目的地就會自動搜尋最佳巴士／電車。" : state.planTo ? "揀埋起點就會自動搜尋最佳巴士／電車。" : "揀好起點同目的地就會自動搜尋最佳巴士／電車。"}</p>` : ""}
+    ${(!state.planFrom || !state.planTo) && !state.planPending ? `<p class="dim small" role="status">${state.planFrom ? "揀埋目的地就會自動搜尋最佳巴士／港鐵／電車。" : state.planTo ? "揀埋起點就會自動搜尋最佳巴士／港鐵／電車。" : "揀好起點同目的地就會自動搜尋最佳巴士／港鐵／電車。"}</p>` : ""}
     ${state.planPending ? `<p class="dim small" style="text-align:center" role="status" id="planpending">正在比較直達、轉車一次同轉車兩次路線同即時班次…</p>` : ""}
     ${state.planError ? `<p class="err" role="alert">${esc(state.planError)}</p>` : ""}
     <div id="planresults">${state.planResult ? planResultsHtml() : ""}</div>
@@ -721,6 +795,18 @@ export function renderPlan($app) {
       });
       if (state.planFrom && state.planTo && !state.planResult) runPlan();
       else updatePlanResultsArea();
+    });
+  });
+  $app.querySelectorAll("[data-planmode]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const k = b.dataset.planmode;
+      const next = { ...state.planModes, [k]: !state.planModes[k] };
+      // Enforce at least 1 transport mode active
+      if (!next.bus && !next.mtr && !next.tram) return;
+      state.planModes = next;
+      b.classList.toggle("on", next[k]);
+      b.setAttribute("aria-pressed", String(next[k]));
+      if (state.planFrom && state.planTo) runPlan();
     });
   });
 

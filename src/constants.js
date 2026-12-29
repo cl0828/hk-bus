@@ -1,5 +1,5 @@
-// Shared constants for Hong Kong Bus Routes & Trams (v6.1.2)
-export const APP_VERSION = "v6.1.2";
+// Shared constants for Hong Kong Bus, MTR & Tram Routes (v7.0)
+export const APP_VERSION = "v7.0";
 export const APP_VERSION_DATE = "2026-12-27";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
@@ -19,7 +19,7 @@ export const STALE_ETA_KEY = "hkbus-stale-eta-v1";
 
 export const LIVE_SEARCH_DEBOUNCE_MS = 300;
 
-export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴", MTRB: "港鐵巴士", TRAM: "電車" };
+export const CO_LABEL = { KMB: "九巴", LWB: "龍運", CTB: "城巴", NLB: "嶼巴", MTRB: "港鐵巴士", TRAM: "電車", MTR: "港鐵" };
 
 export const HK_HOLIDAYS = new Set([
   "2026-01-01", "2026-02-17", "2026-02-18", "2026-02-19", "2026-04-03", "2026-04-04",
@@ -40,7 +40,7 @@ export const FARE_TYPE_OPTIONS = [
   ["elderly", "長者"],
 ];
 
-export const PROJECTED_FARE_NOTE = "車費為預計金額（行程規劃已估算九巴／龍運／城巴八達通轉乘優惠），以上車時八達通讀卡機顯示為準";
+export const PROJECTED_FARE_NOTE = "車費為預計金額（行程規劃已估算九巴／龍運／城巴八達通轉乘優惠及港鐵巴士免費接駁），以上車／出入閘時八達通讀卡機顯示為準";
 
 export const RACECOURSE_ROUTES = new Set(["848", "868", "869", "872", "872X", "887", "888", "889", "891", "893"]);
 export const RESIDENT_ROUTES = new Set(["331", "331S", "917", "918", "945"]);

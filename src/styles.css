@@ -777,4 +777,35 @@ table.compare td.win { background: #14532d; color: #fff; font-weight: 800; borde
 .savedcombos { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
 .savedcombo { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); }
 
+/* v7.0: Hong Kong MTR Heavy Rail (港鐵) & 4-way Home Switcher */
+.seg.seg4 { grid-template-columns: repeat(4, 1fr); }
+.seg.seg4 button { font-size: 13px; padding: 8px 2px; white-space: nowrap; }
+.mtr-line-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin: 10px 0; }
+.mtr-line-btn { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 46px; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); text-align: left; border-left: 5px solid var(--mtr-c, #53B7E8); }
+.mtr-line-btn:active { opacity: .85; }
+.mtr-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 800; color: #fff; background: var(--mtr-c, #53B7E8); white-space: nowrap; vertical-align: middle; }
+.mtr-plat { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 800; color: #fff; background: var(--mtr-c, #53B7E8); flex-shrink: 0; }
+.mtr-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--mtr-c, #53B7E8); flex-shrink: 0; }
+.mtr-sdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.mtr-sdot.green { background: #10b981; }
+.mtr-sdot.yellow { background: #f59e0b; }
+.mtr-sdot.red { background: #ef4444; }
+.mtr-train-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-top: 1px solid var(--border); }
+.mtr-train-row:first-child { border-top: 0; }
+.mtr-spine { list-style: none; margin: 10px 0; padding: 0; position: relative; }
+.mtr-spine li { position: relative; padding: 0 0 8px 26px; }
+.mtr-spine li::before { content: ""; position: absolute; left: 9px; top: 14px; bottom: -14px; width: 4px; background: var(--mtr-c, #53B7E8); border-radius: 2px; }
+.mtr-spine li:last-child::before { display: none; }
+.mtr-spine li::after { content: ""; position: absolute; left: 4px; top: 14px; width: 14px; height: 14px; border-radius: 50%; background: var(--bg); border: 3.5px solid var(--mtr-c, #53B7E8); box-sizing: border-box; }
+.mtr-spine li.mtr-branch::after { border-color: #7c3aed; }
+.mtr-spine li.mtr-rac-open::after { border-color: #22c55e; box-shadow: 0 0 0 3px rgba(34, 197, 94, .25); }
+.mtr-spine li.mtr-rac-open .card { border: 1.5px solid #22c55e !important; background: rgba(34, 197, 94, .08); }
+.mtr-spine li.mtr-rac-closed::after { border-color: var(--dim); opacity: .6; }
+.mtr-spine li.mtr-rac-closed .card { opacity: .48; border-style: dashed; border-color: var(--border) !important; }
+.mtr-firstclass { border: 1px solid #38bdf8; background: rgba(56, 189, 248, .10); border-radius: 10px; padding: 9px 11px; margin-top: 8px; }
+.modefilter { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.modefilter button { flex: 1; min-width: 88px; min-height: 36px; padding: 5px 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--dim); font-size: 13px; font-weight: 700; }
+.modefilter button.on { border-color: var(--accent); background: rgba(255, 176, 0, .14); color: var(--accent); }
+
+
 

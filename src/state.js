@@ -9,10 +9,15 @@ export const state = {
   keyboardOpen: false,
 
   // Search tab state
-  searchSubMode: null, // null (auto: fav if any saved, else bus) | "fav" | "bus" | "tram"
+  searchSubMode: null, // null (auto: fav if any saved, else bus) | "fav" | "bus" | "mtr" | "tram"
   tramDir: "E", // E | W
   tramStopQuery: "",
   tramNearbyOpen: false,
+  mtrQuery: "",
+  mtrNearbyOpen: false,
+  mtrFareFrom: "",
+  mtrFareTo: "",
+  mtrLineDir: "UT",
   routeQuery: "",
   routeLimit: 30,
   routeStopLimit: 15,
@@ -31,6 +36,7 @@ export const state = {
 
   // Planner state (preserved across tab switches)
   planSubMode: "auto", // auto | custom
+  planModes: { bus: true, mtr: true, tram: true },
   planFrom: null,
   planTo: null,
   planFromText: "",
@@ -60,6 +66,7 @@ export const state = {
     leg3RouteIdxs: [],
     leg3Query: "",
     alightGroupIdx: null,
+    modeFilter: "all", // all | bus | mtr | tram
     keypadField: null, // null | "leg1" | "leg2" | "leg3"
     collapsed: false,
     mode: "now",
@@ -71,8 +78,14 @@ export const state = {
   },
 
   // Alight reminder state
+  alightMode: "bus", // bus | mtr
   alightRouteIdx: null,
   alightSeqSel: null,
+  alightMtrLine: null,
+  alightMtrFrom: null,
+  alightMtrTo: null,
+  alightMtrStartMs: null,
+  alightMtrCurIdx: 0,
   alightTracking: false,
   alightProgressSeq: null,
   alightQuery: "",
@@ -172,3 +185,9 @@ export const openRoute = (routeIdx, seq, backLabel, replace) =>
 
 export const openBoard = (groupIdx, backLabel, mapOpen) =>
   navigate({ name: "board", groupIdx, backLabel: backLabel || "返回", mapOpen: !!mapOpen });
+
+export const openMtrStation = (code, backLabel, replace) =>
+  navigate({ name: "mtr-station", code: String(code || "").toUpperCase(), backLabel: backLabel || "返回港鐵" }, null, replace);
+
+export const openMtrLine = (lineCode, backLabel, replace) =>
+  navigate({ name: "mtr-line", lineCode: String(lineCode || "").toUpperCase(), backLabel: backLabel || "返回港鐵" }, null, replace);

@@ -499,7 +499,13 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   const leg1Extras = cp.leg1ExtraRouteIdxs.map((i) => store.ROUTES[i]).filter(Boolean);
   const leg1AllRouteNos = r1 ? [routeExcludeToken(r1), ...leg1Extras.map(routeExcludeToken)] : [];
   const leg1DisplayNos = r1 ? [routeShortLabel(r1), ...leg1Extras.map(routeShortLabel)] : [];
-  const leg1Hits = !r1 && cp.leg1Query.trim() ? searchRoutes(cp.leg1Query).slice(0, 12) : [];
+  const matchCustomMode = (r) => {
+    const mf = cp.modeFilter || "all";
+    if (mf === "tram") return r.co === "TRAM";
+    if (mf === "bus") return r.co !== "TRAM";
+    return true;
+  };
+  const leg1Hits = !r1 && cp.leg1Query.trim() ? searchRoutes(cp.leg1Query).filter(matchCustomMode).slice(0, 12) : [];
   const ic1Cands = r1 && cp.leg1BoardSeq ? interchangeCandidatesAfter(r1.idx, cp.leg1BoardSeq) : { hubs: [], all: [] };
   const ic1Group = cp.interchange1GroupIdx != null ? store.GROUPS[cp.interchange1GroupIdx] : null;
   const leg1AltPreview = r1 && cp.leg1BoardSeq && ic1Group
@@ -557,6 +563,10 @@ export function renderCustomPlan($app, subModeToggleHtml) {
   const peakHeading = peakLabel ? `${cp.mode === "leave" ? "出發時間" : "到達時間"} ${peakLabel} 屬繁忙時段` : null;
 
   const setupCardsHtml = `
+    <div class="seg seg3" id="c-modefilter" role="group" aria-label="自訂轉車交通工具篩選" style="margin:8px 0">
+      ${[["all", "全部"], ["bus", "🚌 巴士"], ["tram", "🚋 電車"]].map(([m, label]) =>
+        `<button type="button" data-cmode="${m}" class="${(cp.modeFilter || "all") === m ? "on" : ""}" aria-pressed="${(cp.modeFilter || "all") === m}">${label}</button>`).join("")}
+    </div>
     <div class="card">
       <div class="dim small bold">1. 第 1 程候選路線及上車站${r1 ? `（已選 ${1 + leg1Extras.length}/${MAX_CUSTOM_LEG_ROUTES}）` : ""}</div>
       ${r1 ? `
@@ -725,7 +735,7 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       cp.leg1Query = val;
       const zone = document.getElementById("c-leg1-list");
       if (zone) {
-        const hits = val.trim() ? searchRoutes(val).slice(0, 12) : [];
+        const hits = val.trim() ? searchRoutes(val).filter(matchCustomMode).slice(0, 12) : [];
         zone.innerHTML = hits.map((x) => `<button type="button" data-pickleg1="${x.idx}"><span class="routeno" style="font-size:17px">${esc(x.route)}</span>${tramOrCoChips(x)} <span class="bold">${esc(x.origTc)} → ${esc(x.destTc)}</span></button>`).join("");
         bindLeg1Buttons();
       }
@@ -745,6 +755,12 @@ export function renderCustomPlan($app, subModeToggleHtml) {
       ev.currentTarget.classList.toggle("on", cp.keypadField === "leg1");
       ev.currentTarget.setAttribute("aria-expanded", String(cp.keypadField === "leg1"));
       renderLeg1Keypad();
+    });
+    document.getElementById("c-modefilter")?.querySelectorAll("[data-cmode]").forEach((b) => {
+      b.addEventListener("click", () => {
+        cp.modeFilter = b.dataset.cmode;
+        triggerRender();
+      });
     });
     renderLeg1Keypad();
     const inp1 = document.getElementById("c-leg1-q");

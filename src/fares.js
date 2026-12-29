@@ -55,11 +55,21 @@ export const fareTypeLabel = () => (FARE_TYPE_OPTIONS.find(([t]) => t === fareTy
 
 export function convertedTotalOf(opt) {
   if (opt.walkOnly) return 0;
-  if (opt.totalFare == null) return null;
-  const busLegs = opt.legs.filter((l) => l.kind === "bus");
+  if (opt.totalFare == null && !opt.mtrFaresByType) return null;
+  const ft = getFareType();
+  const mtrPart = opt.mtrFaresByType
+    ? (opt.mtrFaresByType[ft] ?? opt.mtrFaresByType.adult ?? 0)
+    : 0;
+  const busLegs = (opt.legs || []).filter((l) => l.kind === "bus");
+  if (!busLegs.length) return opt.mtrFaresByType ? Math.round(mtrPart * 10) / 10 : null;
   if (busLegs.every((l) => l.fare != null)) {
-    return Math.round(busLegs.reduce((sum, l) => sum + convertFare(l.fare, l.r.route, l.r.co), 0) * 10) / 10;
+    const busPart = busLegs.reduce(
+      (sum, l) => sum + (l.mtrFreeTransfer ? 0 : convertFare(l.fare, l.r.route, l.r.co)),
+      0,
+    );
+    return Math.round((busPart + mtrPart) * 10) / 10;
   }
+  if (opt.mtrFaresByType) return null;
   return convertFare(opt.totalFare, busLegs[0]?.r.route || "", busLegs[0]?.r.co || "");
 }
 

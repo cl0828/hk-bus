@@ -42,7 +42,7 @@ import {
 } from "../search.js";
 export { validKeypadChars };
 import { annotateFirstLast, lastBusCountdownHtml, lastEtaHtml, peakNowBanner, serviceLabel, tramRouteServiceStatus } from "../services.js";
-import { goBack, navigate, openBoard, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
+import { goBack, navigate, openBoard, openMtrLine, openMtrStation, openRoute, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { groupCode, groupRoutesText, nearestGroups, store } from "../store.js";
 import { clockOf, coChips, countdownText, esc, flat, fmtMin, freshEtas, hktNow, mapLimit } from "../utils.js";
 import { bindSignalDismiss, fetchTrafficNews, getWeatherHtml } from "../weather.js";
@@ -88,7 +88,10 @@ function renderPhotoZone(zone) {
     return;
   }
   zone.innerHTML = `<div class="card"><h3 style="margin:0 0 6px">📷 影相搵站</h3><p class="dim small" style="margin:0" role="status">載入影相搵站功能中…</p></div>`;
-  import(`../photo.js?v=${encodeURIComponent(APP_VERSION)}`)
+  const pVer = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+    ? `${encodeURIComponent(APP_VERSION)}-${Date.now()}`
+    : encodeURIComponent(APP_VERSION);
+  import(`../photo.js?v=${pVer}`)
     .then((mod) => {
       photoModule = mod;
       const z = document.getElementById("photozone");
@@ -185,9 +188,11 @@ function favouritesHtml() {
     const distBadge = Number.isFinite(dist)
       ? `<span class="small accent bold" style="margin-left:6px">${dist >= 1000 ? `${(dist / 1000).toFixed(1)} 公里` : `${Math.round(dist)} 米`}</span>`
       : "";
-    const main = f.kind === "stop"
-      ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}${pinHint}`
-      : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}${distBadge}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
+    const main = f.kind === "mtr-station"
+      ? `<span class="kindbadge">港鐵站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}站</span><span class="tramcode" style="background:var(--surface2);color:var(--dim);border:1px solid var(--border)">${esc(f.staCode || "")}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>`
+      : f.kind === "stop"
+        ? `<span class="kindbadge">車站</span><span class="stopname" style="font-size:15px">${esc(f.nameTc)}</span>${distBadge}<span class="enname" style="display:block;font-size:12px">${esc(f.nameEn || "")}</span>${dir ? `<span class="dim" style="display:block;font-size:11px;line-height:1.35;overflow-wrap:anywhere">${esc(dir)}</span>` : ""}${pinHint}`
+        : `<span class="kindbadge">路線</span><span class="routeno" style="font-size:17px">${esc(f.route)}</span> <span class="bold" style="font-size:15px">往${esc(f.destTc)}</span>${coChips([f.co])}${distBadge}<span class="dim" style="display:block;font-size:12px">喺 ${esc(f.stopNameTc)} 上車</span>`;
     const reorderBtns = state.favReorderMode && entries.length > 1
       ? `<div class="favreorder"><button type="button" class="btn2" data-favmove="${colIdx}|-1" ${colIdx === 0 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移上" title="移上">↑</button><button type="button" class="btn2" data-favmove="${colIdx}|1" ${colIdx === entries.length - 1 ? "disabled" : ""} aria-label="將 ${esc(favLabel(starFav))} 移下" title="移下">↓</button></div>`
       : "";
@@ -288,6 +293,26 @@ async function loadFavouriteAlerts() {
       }
     }
 
+    // 4. Check live MTR 3-layer incident status when any favourite is an MTR station
+    const mtrFavs = allFavs.filter((f) => f.kind === "mtr-station");
+    if (mtrFavs.length) {
+      try {
+        const mtrMod = await import("../mtr.js");
+        await mtrMod.loadMtr();
+        const statusMap = await mtrMod.fetchMtrStatus();
+        const wantedLines = new Set(mtrFavs.flatMap((f) => f.lines || mtrMod.mtrStation(f.staCode)?.lines || []));
+        for (const lc of wantedLines) {
+          const inc = statusMap.get(lc);
+          if (!inc) continue;
+          const lm = mtrMod.mtrLine(lc);
+          const k = `mtr|${lc}|${inc.message.slice(0, 30)}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          alerts.push({ mtrLine: lc, badge: lm?.tc || lc, title: inc.message, kind: inc.label });
+        }
+      } catch { /* non-fatal */ }
+    }
+
     if (!alerts.length) {
       liveZone.innerHTML = "";
       return;
@@ -297,10 +322,15 @@ async function loadFavouriteAlerts() {
     liveZone.innerHTML = `<details class="favalert"${openByDefault}>
       <summary><span>⚠️ 常用路線交通提醒（${esc(topRoutes)}${alerts.length > 1 ? ` 等 ${alerts.length} 項` : ""}）</span><span class="dim small">查看 ▾</span></summary>
       <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px">
-        ${alerts.slice(0, 6).map((a) => `<button type="button" class="tapblock" data-route="${a.routeIdx}" style="padding:4px 0;border-top:1px solid var(--border)"><span class="routeno" style="font-size:14px">${esc(a.badge)}</span> <span class="badge" style="background:var(--surface2);color:var(--accent)">${esc(a.kind)}</span> <span class="small">${esc(a.title)}</span></button>`).join("")}
+        ${alerts.slice(0, 6).map((a) => a.mtrLine
+          ? `<button type="button" class="tapblock" data-favmtrline="${esc(a.mtrLine)}" style="padding:4px 0;border-top:1px solid var(--border)"><span class="routeno" style="font-size:14px">${esc(a.badge)}</span> <span class="badge" style="background:var(--surface2);color:var(--accent)">${esc(a.kind)}</span> <span class="small">${esc(a.title)}</span></button>`
+          : `<button type="button" class="tapblock" data-route="${a.routeIdx}" style="padding:4px 0;border-top:1px solid var(--border)"><span class="routeno" style="font-size:14px">${esc(a.badge)}</span> <span class="badge" style="background:var(--surface2);color:var(--accent)">${esc(a.kind)}</span> <span class="small">${esc(a.title)}</span></button>`).join("")}
       </div>
     </details>`;
     bindRouteCards(liveZone, "返回搜尋");
+    liveZone.querySelectorAll("[data-favmtrline]").forEach((b) => {
+      b.addEventListener("click", () => openMtrLine(b.dataset.favmtrline, "返回搜尋"));
+    });
   } catch { /* non-fatal */ }
 }
 
@@ -331,7 +361,31 @@ async function loadFavouriteLive(activeCol, { silent = false, force = false } = 
     const zone = document.getElementById(`favlive-${i}`);
     if (!zone || gen !== favLiveGen) return;
     try {
-      if (f.kind === "route-stop") {
+      if (f.kind === "mtr-station") {
+        const mtrMod = await import("../mtr.js");
+        await mtrMod.loadMtr();
+        const st = mtrMod.mtrStation(f.staCode);
+        if (!st) { zone.textContent = "搵唔到呢個港鐵站，請移除再加入。"; return; }
+        const scheds = await Promise.all(st.lines.map((lc) => mtrMod.fetchMtrSchedule(lc, st.code)));
+        if (gen !== favLiveGen || !document.getElementById(`favlive-${i}`)) return;
+        const nowParts = hktNow();
+        const trains = [];
+        st.lines.forEach((lc, idx) => {
+          const sc = scheds[idx];
+          if (!sc || sc.suspended) return;
+          const lm = mtrMod.mtrLine(lc);
+          for (const dir of ["UP", "DOWN"]) {
+            const ann = mtrMod.annotateMtrTrains(sc[dir] || [], lc, st.code, dir, nowParts);
+            if (ann[0]) trains.push({ ...ann[0], lineCode: lc, lineTc: lm?.tc || lc, color: lm?.color || "#53B7E8" });
+          }
+        });
+        trains.sort((a, b) => a.ttnt - b.ttnt);
+        const top = trains.slice(0, 3);
+        if (!top.length) { zone.textContent = "暫無即將開出列車 · 點按查看"; return; }
+        zone.innerHTML = top.map((t, idx) =>
+          `<span class="${idx === 0 ? "accent bold" : "dim"}" style="display:block"><span class="mtr-pill" style="--mtr-c:${esc(t.color)};font-size:11px;padding:1px 6px">${esc(t.lineTc)}</span> 往${esc(t.destTc)}${t.plat ? `（${esc(t.plat)}月台）` : ""} · ${t.ttnt <= 0 ? "即將到達" : `${t.ttnt} 分鐘`}${t.isLast || t.isBorderLast ? `<span class="badge last">尾班車</span>` : ""}${t.viaRacecourse ? `<span class="badge" style="background:#7c3aed;color:#fff">經馬場</span>` : ""}</span>`,
+        ).join("");
+      } else if (f.kind === "route-stop") {
         const target = resolveFavRouteStop(f);
         const r = target ? store.ROUTES[target.routeIdx] : null;
         if (!r) { zone.textContent = "搵唔到呢條路線，請移除再加入。"; return; }
@@ -429,7 +483,9 @@ function renderFavZone() {
     b.addEventListener("click", () => {
       const f = favs[+b.dataset.favopen];
       if (!f) return;
-      if (f.kind === "stop") {
+      if (f.kind === "mtr-station") {
+        openMtrStation(f.staCode, "返回搜尋");
+      } else if (f.kind === "stop") {
         const g = resolveFavStop(f);
         if (g) openBoard(g.idx, "返回搜尋", true);
         else favNotFound(f);
@@ -591,17 +647,18 @@ function updateRouteResults() {
 }
 
 function searchSubModeToggleHtml(mode) {
-  return `<div class="seg seg3" role="group" aria-label="搜尋模式" style="margin:8px 0 10px">
+  return `<div class="seg seg4" role="group" aria-label="搜尋模式" style="margin:8px 0 10px">
     <button type="button" data-searchmode="fav" class="${mode === "fav" ? "on" : ""}" aria-pressed="${mode === "fav"}">★ 常用</button>
     <button type="button" data-searchmode="bus" class="${mode === "bus" ? "on" : ""}" aria-pressed="${mode === "bus"}">🚌 巴士</button>
+    <button type="button" data-searchmode="mtr" class="${mode === "mtr" ? "on" : ""}" aria-pressed="${mode === "mtr"}">🚇 港鐵</button>
     <button type="button" data-searchmode="tram" class="${mode === "tram" ? "on" : ""}" aria-pressed="${mode === "tram"}">🚋 電車</button>
   </div>`;
 }
 
 function homeTopChromeHtml(mode) {
   return `
-    <h1>香港巴士及電車路線到站時間</h1>
-    <p class="sub">涵蓋九巴、龍運、城巴、嶼巴、港鐵巴士及香港電車 · 即時班次來自運輸署及營辦商公開數據。</p>
+    <h1>香港巴士、港鐵及電車到站時間</h1>
+    <p class="sub">涵蓋九巴、龍運、城巴、嶼巴、港鐵、港鐵巴士及香港電車 · 即時班次來自運輸署及營辦商公開數據。</p>
     <div id="weatherzone">${getWeatherHtml()}</div>${peakNowBanner()}
     <div id="favalerts"></div>
     ${searchSubModeToggleHtml(mode)}`;
@@ -909,6 +966,25 @@ export function renderSearch($app) {
   const mode = resolveSearchSubMode();
   if (mode === "fav") {
     renderFavTab($app);
+    return;
+  }
+  if (mode === "mtr") {
+    const topChromeHtml = homeTopChromeHtml("mtr");
+    const bindTopChrome = () => {
+      bindSearchSubModeToggle($app, "mtr");
+      bindSignalDismiss();
+      loadFavouriteAlerts();
+    };
+    $app.innerHTML = `${topChromeHtml}<div class="card"><p class="dim small" style="margin:0">載入港鐵頁面中…</p></div>${footerHtml()}`;
+    bindTopChrome();
+    const ver = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+      ? `${encodeURIComponent(APP_VERSION)}-${Date.now()}`
+      : encodeURIComponent(APP_VERSION);
+    import(`./mtr.js?v=${ver}`).then((m) => {
+      if (state.view.name === "home" && state.searchSubMode === "mtr") {
+        m.renderMtrBrowser($app, { topChromeHtml, bindTopChrome });
+      }
+    }).catch(() => {});
     return;
   }
   if (mode === "tram") {

@@ -26,18 +26,20 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
-      - name: Build data.json from official feeds
-        run: node scripts/build-data.mjs
-      - name: Commit data.json if changed
+      - name: Build data.json & mtr.json from official feeds
         run: |
-          if git diff --quiet -- data.json && git ls-files --error-unmatch data.json >/dev/null 2>&1; then
-            echo "data.json unchanged; nothing to commit."
+          node scripts/build-data.mjs
+          node scripts/build-mtr.mjs
+      - name: Commit data.json & mtr.json if changed
+        run: |
+          if git diff --quiet -- data.json mtr.json && git ls-files --error-unmatch data.json mtr.json >/dev/null 2>&1; then
+            echo "data.json & mtr.json unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data.json
-          git commit -m "Update bus data ($(TZ=Asia/Hong_Kong date '+%Y-%m-%d %H:%M HKT'))"
+          git add data.json mtr.json
+          git commit -m "Update bus & MTR data ($(TZ=Asia/Hong_Kong date '+%Y-%m-%d %H:%M HKT'))"
           for i in 1 2 3; do
             git pull --rebase origin main && git push && exit 0
             sleep 5

@@ -144,23 +144,41 @@ export function clearAiApiKey() {
   clearProviderApiKey("openrouter");
 }
 
-// Redraws onto a fresh canvas (automatically stripping EXIF/GPS metadata) and compresses to ~60-85 KB JPEG.
-export function encodePhotoForAi(bmp, crop = null, maxPx = 960) {
+// Redraws onto a fresh canvas (automatically stripping EXIF/GPS metadata) and compresses to JPEG.
+// When maxChars > 0 (e.g. 310000 for Cloudflare Worker's 350 KB cap), adaptively lowers quality/resolution so large mobile photos never hit HTTP 400.
+export function encodePhotoForAi(bmp, crop = null, maxPx = 960, maxChars = 0) {
   const sx = crop ? Math.round(bmp.width * crop.x) : 0;
   const sy = crop ? Math.round(bmp.height * crop.y) : 0;
   const sw = crop ? Math.round(bmp.width * crop.w) : bmp.width;
   const sh = crop ? Math.round(bmp.height * crop.h) : bmp.height;
-  const scale = Math.min(1.5, maxPx / Math.max(sw, sh, 1));
-  const w = Math.max(1, Math.round(sw * scale));
-  const h = Math.max(1, Math.round(sh * scale));
-  const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingEnabled = true;
-  if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
-  return canvas.toDataURL("image/jpeg", 0.78);
+  const renderAt = (px) => {
+    const scale = Math.min(1.5, px / Math.max(sw, sh, 1));
+    const w = Math.max(1, Math.round(sw * scale));
+    const h = Math.max(1, Math.round(sh * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    if ("imageSmoothingQuality" in ctx) ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
+    return canvas;
+  };
+  let canvas = renderAt(maxPx);
+  let url = canvas.toDataURL("image/jpeg", 0.78);
+  if (!maxChars || url.length <= maxChars) return url;
+  for (const q of [0.66, 0.54, 0.44]) {
+    url = canvas.toDataURL("image/jpeg", q);
+    if (url.length <= maxChars) return url;
+  }
+  for (const px of [Math.min(768, Math.round(maxPx * 0.78)), Math.min(600, Math.round(maxPx * 0.62))]) {
+    canvas = renderAt(px);
+    for (const q of [0.68, 0.52, 0.40]) {
+      url = canvas.toDataURL("image/jpeg", q);
+      if (url.length <= maxChars) return url;
+    }
+  }
+  return url;
 }
 
 // Pure parser for LLM JSON replies (handles fenced code blocks or surrounding prose).
@@ -259,11 +277,11 @@ export async function testAiKey(provider, apiKey) {
 // Never retry OpenRouter on HTTP 429 (retrying immediately makes free-tier rate limits worse & wastes time).
 const RETRYABLE_OPENROUTER_CODES = new Set(["http_502", "http_503", "http_504", "http_400", "bad_parse", "timeout"]);
 const RETRYABLE_MISTRAL_CODES = new Set(["http_400", "http_404", "http_502", "http_503", "http_504", "bad_parse", "timeout"]);
-const FAILOVER_CODES = new Set(["http_502", "http_503", "http_504", "rate_limited", "no_credit", "timeout", "network", "bad_parse"]);
+const FAILOVER_CODES = new Set(["http_400", "http_502", "http_503", "http_504", "invalid_key", "privacy_blocked", "rate_limited", "no_credit", "timeout", "network", "bad_parse"]);
 
-export async function recognizeSignWithCloudflare(bmp, crop = null, { timeoutMs = 15000 } = {}) {
+export async function recognizeSignWithCloudflare(bmp, crop = null, { timeoutMs = 20000 } = {}) {
   if (!CLOUDFLARE_VISION_URL) return { ok: false, provider: "cloudflare", code: "no_key", detail: "", parsed: null };
-  const image = encodePhotoForAi(bmp, crop, 960);
+  const image = encodePhotoForAi(bmp, crop, 960, 310000);
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -446,6 +464,8 @@ export async function recognizeSignWithAi(bmp, crop = null, opts = {}) {
 
   const first = await run(primary);
   if (first.ok || !FAILOVER_CODES.has(first.code)) return first;
+  // Preserve explicit OpenRouter privacy-block guidance if user intentionally selected OpenRouter without wanting silent masking
+  if (primary === "openrouter" && first.code === "privacy_blocked") return first;
 
   const fallbacks = [];
   if (primary !== "cloudflare" && hasBuiltInAi()) fallbacks.push("cloudflare");

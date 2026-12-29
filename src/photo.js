@@ -915,14 +915,29 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
       stageText = manualCrop ? `✨ AI（${provLabel}）辨識黃框內站牌中…` : `✨ AI（${provLabel}）辨識巴士站牌中…`;
       const status = document.getElementById("photostatus");
       if (status) status.textContent = stageText;
-      const aiRes = await recognizeSignWithAi(bmp, manualCrop);
+      let aiRes = await recognizeSignWithAi(bmp, manualCrop);
       if (cancelled) return;
-      const usedLabel = AI_PROVIDER_LABEL[aiRes.provider] || provLabel || "AI";
-      if (aiRes.ok && aiRes.parsed?.isBusStopSign) {
-        const loc = await locReady;
+      let loc = await locReady;
+      if (cancelled) return;
+      let aiRanked = aiRes.ok && aiRes.parsed?.isBusStopSign
+        ? rankPhotoCandidates(aiEvidenceToText(aiRes.parsed), loc)
+        : null;
+      // Wide street photo rescue: if full-frame AI couldn't read/match a distant sign, automatically retry zoomed onto the detected sign ROI!
+      if (!manualCrop && rois[0] && aiRes.ok && (!aiRanked || !aiRanked.candidates.length)) {
+        stageText = `✨ AI（${AI_PROVIDER_LABEL[aiRes.provider] || provLabel}）自動放大站牌區域再辨識中…`;
+        if (status) status.textContent = stageText;
+        const zoomRes = await recognizeSignWithAi(bmp, rois[0]);
         if (cancelled) return;
-        const aiText = aiEvidenceToText(aiRes.parsed);
-        const aiRanked = rankPhotoCandidates(aiText, loc);
+        if (zoomRes.ok && zoomRes.parsed?.isBusStopSign) {
+          const zoomRanked = rankPhotoCandidates(aiEvidenceToText(zoomRes.parsed), loc);
+          if (zoomRanked.candidates.length) {
+            aiRes = zoomRes;
+            aiRanked = zoomRanked;
+          }
+        }
+      }
+      const usedLabel = AI_PROVIDER_LABEL[aiRes.provider] || provLabel || "AI";
+      if (aiRes.ok && aiRes.parsed?.isBusStopSign && aiRanked) {
         if (aiRanked.candidates.length) {
           clearInterval(tick);
           const secs = ((Date.now() - started) / 1000).toFixed(1);
@@ -948,6 +963,8 @@ async function runPhotoScan({ out, url, bmp, locReady, manualCrop = null, focusB
           return;
         }
         aiFallbackNote = `${usedLabel} 未配對到車站，已改用本機辨識`;
+      } else if (aiRes.ok && !aiRes.parsed?.isBusStopSign) {
+        aiFallbackNote = `${usedLabel} 未讀到清晰巴士站牌（可拖拉黃框對準站牌再撳「🔍 辨識框內站牌」），已改用本機辨識`;
       } else if (aiRes.code === "invalid_key") {
         aiFallbackNote = `${usedLabel} API Key 無效，已改用本機辨識`;
       } else if (aiRes.code === "privacy_blocked") {

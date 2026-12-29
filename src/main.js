@@ -14,9 +14,12 @@ function loadMod(key, loader) {
   if (lazyMods[key]) return Promise.resolve(lazyMods[key]);
   return loader().then((m) => { lazyMods[key] = m; return m; });
 }
-const MOD_VER = encodeURIComponent(APP_VERSION);
+const MOD_VER = typeof location !== "undefined" && /^(localhost|127\.0\.0\.1)$/.test(location.hostname)
+  ? `${encodeURIComponent(APP_VERSION)}-${Date.now()}`
+  : encodeURIComponent(APP_VERSION);
 const loadRouteView = () => loadMod("route", () => import(`./views/route.js?v=${MOD_VER}`));
 const loadBoardView = () => loadMod("board", () => import(`./views/board.js?v=${MOD_VER}`));
+const loadMtrView = () => loadMod("mtr", () => import(`./views/mtr.js?v=${MOD_VER}`));
 const loadPlanView = () => loadMod("plan", () => import(`./views/plan.js?v=${MOD_VER}`));
 const loadRemindView = () => loadMod("remind", () => import(`./views/remind.js?v=${MOD_VER}`));
 const loadNoticesMod = () => loadMod("notices", () => import("./notices.js"));
@@ -187,6 +190,8 @@ function render(opts) {
   const v = state.view;
   if (v.name === "route") return renderLazy(seq, "route", loadRouteView, (m) => m.renderRouteDetail($app, v.routeIdx, v.seq, v.backLabel), scrollTop, savedY);
   if (v.name === "board") return renderLazy(seq, "board", loadBoardView, (m) => m.renderBoard($app, v.groupIdx, v.backLabel, v.mapOpen), scrollTop, savedY);
+  if (v.name === "mtr-station") return renderLazy(seq, "mtr", loadMtrView, (m) => m.renderMtrStation($app, v.code, v.backLabel), scrollTop, savedY);
+  if (v.name === "mtr-line") return renderLazy(seq, "mtr", loadMtrView, (m) => m.renderMtrLine($app, v.lineCode, v.backLabel), scrollTop, savedY);
   if (v.name === "home" && state.tab === "plan") return renderLazy(seq, "plan", loadPlanView, (m) => m.renderPlan($app), scrollTop, savedY);
   if (v.name === "home" && state.tab === "remind") return renderLazy(seq, "remind", loadRemindView, (m) => m.renderAlight($app), scrollTop, savedY);
   try {

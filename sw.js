@@ -5,7 +5,7 @@
 //  * Leaflet CDN assets: cache-first once fetched.
 //  * Live APIs (KMB/CTB/NLB/HKO/TD/OSRM): network-only (never stale live ETAs).
 
-const CACHE_NAME = "hkbus-shell-v6.1.2";
+const CACHE_NAME = "hkbus-shell-v7.0";
 
 const SHELL_ASSETS = [
   "./",
@@ -34,12 +34,15 @@ const SHELL_ASSETS = [
   "./src/photo-ai.js",
   "./src/planner.js",
   "./src/custom-planner.js",
+  "./src/mtr.js",
+  "./src/mtr-router.js",
   "./src/alight.js",
   "./src/updater.js",
   "./src/views/about.js",
   "./src/views/home.js",
   "./src/views/route.js",
   "./src/views/board.js",
+  "./src/views/mtr.js",
   "./src/views/plan.js",
   "./src/views/custom-plan.js",
   "./src/views/remind.js",
@@ -88,10 +91,13 @@ self.addEventListener("fetch", (event) => {
   // Only cache same-origin app shell & static data files
   if (url.origin !== self.location.origin) return;
 
-  // Network-first (revalidating HTTP cache) with Cache fallback for same-origin app shell & data.json/notices.json
-  const fetchPromise = url.pathname.endsWith(".json")
-    ? fetch(req)
-    : fetch(req.url, { cache: "no-cache", credentials: "same-origin" });
+  const isLocal = self.location.hostname === "localhost" || self.location.hostname === "127.0.0.1";
+  // Network-first (revalidating HTTP cache; no-store on localhost so local edits show up immediately)
+  const fetchPromise = isLocal
+    ? fetch(req.url, { cache: "no-store", credentials: "same-origin" })
+    : url.pathname.endsWith(".json")
+      ? fetch(req)
+      : fetch(req.url, { cache: "no-cache", credentials: "same-origin" });
   event.respondWith(
     fetchPromise
       .then((res) => {

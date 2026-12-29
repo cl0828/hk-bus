@@ -390,7 +390,10 @@ export function netFareOfPlanOption(opt, type = getFareType()) {
   if (!opt) return null;
   if (opt.walkOnly) return 0;
   const bbi = journeyBbiOfPlanOption(opt, type);
-  if (bbi) return bbi.netTotal;
+  if (bbi) {
+    const mtrPart = opt.mtrFaresByType ? (opt.mtrFaresByType[type] ?? opt.mtrFaresByType.adult ?? 0) : 0;
+    return Math.round((bbi.netTotal + mtrPart) * 10) / 10;
+  }
   return convertedTotalOf(opt);
 }
 
