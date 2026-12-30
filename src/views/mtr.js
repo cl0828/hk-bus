@@ -25,10 +25,10 @@ import {
   searchMtrStations,
 } from "../mtr.js";
 import { findMtrJourney } from "../mtr-router.js";
-import { bindGroupCards, bindRouteCards, groupCardHtml, searchFieldHtml } from "../search.js";
+import { bindGroupCards, bindRouteCards, groupCardHtml, keypadToggleBtnHtml, renderRouteKeypad, routeCardHtml, searchFieldHtml } from "../search.js";
 import { goBack, navigate, openMtrLine, openMtrStation, registerCleanup, setRefreshTimer, state, triggerRender } from "../state.js";
 import { nearestGroups, store } from "../store.js";
-import { clockOf, coChips, esc, fmtMin, hktNow } from "../utils.js";
+import { clockOf, coChips, esc, flat, fmtMin, hktNow } from "../utils.js";
 import { footerHtml } from "./about.js";
 
 function linePillHtml(lineCode, clickable = false) {
@@ -100,6 +100,25 @@ function findOvernightBusesNearStation(st, limit = 4) {
   return hits.sort((a, b) => a.dist - b.dist || a.r.route.localeCompare(b.r.route, "en", { numeric: true })).slice(0, limit);
 }
 
+function searchMtrBusRoutes(q, limit = 16) {
+  const s = flat(q);
+  if (!s) return [];
+  const all = (store.ROUTES || []).filter((r) => r.co === "MTRB");
+  const scored = [];
+  for (const r of all) {
+    const rt = flat(r.route);
+    let score = 0;
+    if (rt === s) score = 100;
+    else if (rt.startsWith(s)) score = 80;
+    else if (flat(`${r.origTc} ${r.destTc} ${r.origEn} ${r.destEn}`).includes(s)) score = 50;
+    if (score > 0) scored.push({ r, score });
+  }
+  return scored
+    .sort((a, b) => b.score - a.score || a.r.route.localeCompare(b.r.route, "en", { numeric: true }))
+    .slice(0, limit)
+    .map((x) => x.r);
+}
+
 // =========================================================================
 // 1. Home 🚇 港鐵 Browser Sub-Tab
 // =========================================================================
@@ -158,9 +177,16 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
     .sort((a, b) => a.tc.localeCompare(b.tc, "zh-Hant"));
   const staOpts = (sel) => `<option value="">— 揀港鐵站 —</option>${allStationsSorted.map((s) => `<option value="${esc(s.code)}"${sel === s.code ? " selected" : ""}>${esc(s.tc)}（${esc(s.code)}${s.racecourseOnly ? " · 賽馬日" : ""}）</option>`).join("")}`;
 
+  const allMtrBusRoutes = (store.ROUTES || [])
+    .filter((r) => r.co === "MTRB")
+    .sort((a, b) => a.route.localeCompare(b.route, "en", { numeric: true }) || (a.bound === "O" ? -1 : 1));
+  const mtrBusRouteNos = new Set(allMtrBusRoutes.map((r) => r.route));
+  const mtrBusRouteUps = [...new Set(allMtrBusRoutes.map((r) => r.routeUp))];
+
   $app.innerHTML = `
     ${topChromeHtml}
-    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("mtrq", "港鐵站名或編號（如 金鐘、ADM、CWB）", state.mtrQuery, "搜尋港鐵站名或編號")}<button type="button" class="iconbtn${state.mtrNearbyOpen ? " on" : ""}" id="mtrnearbybtn" aria-expanded="${state.mtrNearbyOpen}" aria-label="附近港鐵站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button></div></div>
+    <div class="stickysearch"><div class="searchrow">${searchFieldHtml("mtrq", "港鐵站名、編號或港鐵巴士（如 金鐘、ADM、K51）", state.mtrQuery, "搜尋港鐵站名、編號或港鐵巴士")}${keypadToggleBtnHtml("mtrkpbtn", state.mtrKeypadOpen, "港鐵巴士路線鍵盤")}<button type="button" class="iconbtn${state.mtrNearbyOpen ? " on" : ""}" id="mtrnearbybtn" aria-expanded="${state.mtrNearbyOpen}" aria-label="附近港鐵站"><span class="ic" aria-hidden="true">📍</span><span class="lb" aria-hidden="true">附近</span></button></div></div>
+    <div id="mtrkeypadzone"></div>
     <div id="mtrnearzone"></div>
     <div id="mtrsearchresults"></div>
     <div id="mtrbrowsebody" style="${state.mtrQuery.trim() ? "display:none" : ""}">
@@ -176,6 +202,15 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
           </button>`;
         }).join("")}
       </div>
+      ${allMtrBusRoutes.length ? `<details class="bbi-panel" id="mtrbusdrawer" style="margin:10px 0">
+        <summary class="bold small" style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:4px 0">
+          <span>🚌 港鐵接駁巴士（${mtrBusRouteNos.size} 條 K 線／506 · 免費轉乘港鐵）</span>
+          <span class="dim small" id="mtrbustoggle" style="white-space:nowrap;flex-shrink:0">展開 ▾</span>
+        </summary>
+        <div id="mtrbuslist" style="margin-top:8px">
+          ${allMtrBusRoutes.map((r) => routeCardHtml(r)).join("")}
+        </div>
+      </details>` : ""}
       <div class="card" id="mtrfarecalc">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
           <h2 style="font-size:15px;margin:0">💰 查詢兩站車費／車程</h2>
@@ -193,6 +228,14 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
 
   bindTopChrome();
   bindMtrNav($app, "返回港鐵");
+  const mtrBusDrawer = document.getElementById("mtrbusdrawer");
+  if (mtrBusDrawer) {
+    bindRouteCards(mtrBusDrawer, "返回港鐵");
+    mtrBusDrawer.addEventListener("toggle", () => {
+      const tg = document.getElementById("mtrbustoggle");
+      if (tg) tg.textContent = mtrBusDrawer.open ? "收起 ▴" : "展開 ▾";
+    });
+  }
   bindFareChips(() => drawFareCalc());
 
   const drawFareCalc = () => {
@@ -278,16 +321,53 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
     }
     if (browseBody) browseBody.style.display = "none";
     const hits = searchMtrStations(q, 15);
+    const busHits = searchMtrBusRoutes(q, 12);
     if (resZone) {
-      resZone.innerHTML = hits.length
-        ? `<p class="dim small">搵到 ${hits.length} 個港鐵站</p>${hits.map((st) => mtrStationCardHtml(st)).join("")}`
-        : `<p class="dim small">搵唔到「${esc(q)}」相關港鐵站。</p>`;
-      bindMtrNav(resZone, "返回港鐵");
+      if (!hits.length && !busHits.length) {
+        resZone.innerHTML = `<p class="dim small">搵唔到「${esc(q)}」相關港鐵站或港鐵巴士。</p>`;
+      } else {
+        const parts = [];
+        if (busHits.length) {
+          parts.push(`<p class="dim small">港鐵接駁巴士（${busHits.length} 條）</p>${busHits.map((r) => routeCardHtml(r)).join("")}`);
+        }
+        if (hits.length) {
+          parts.push(`<p class="dim small">港鐵站（${hits.length} 個）</p>${hits.map((st) => mtrStationCardHtml(st)).join("")}`);
+        }
+        resZone.innerHTML = parts.join("");
+        bindMtrNav(resZone, "返回港鐵");
+        bindRouteCards(resZone, "返回港鐵");
+      }
     }
   };
-  qInp?.addEventListener("input", () => { state.mtrQuery = qInp.value; drawSearch(); });
-  qClear?.addEventListener("click", () => { state.mtrQuery = ""; if (qInp) { qInp.value = ""; qInp.focus(); } drawSearch(); });
+  qInp?.addEventListener("input", () => { state.mtrQuery = qInp.value; drawSearch(); drawMtrKeypad(); });
+  qClear?.addEventListener("click", () => { state.mtrQuery = ""; if (qInp) { qInp.value = ""; qInp.focus(); } drawSearch(); drawMtrKeypad(); });
+
+  const drawMtrKeypad = () => {
+    const kb = document.getElementById("mtrkpbtn");
+    if (kb) {
+      kb.classList.toggle("on", Boolean(state.mtrKeypadOpen));
+      kb.setAttribute("aria-expanded", String(Boolean(state.mtrKeypadOpen)));
+    }
+    renderRouteKeypad(document.getElementById("mtrkeypadzone"), {
+      open: Boolean(state.mtrKeypadOpen),
+      query: state.mtrQuery,
+      inputId: "mtrq",
+      keypadId: "mtrkeypad",
+      routeNos: mtrBusRouteUps,
+      onChange: (next) => {
+        state.mtrQuery = next;
+        drawSearch();
+        drawMtrKeypad();
+      },
+    });
+  };
+  document.getElementById("mtrkpbtn")?.addEventListener("click", () => {
+    state.mtrKeypadOpen = !state.mtrKeypadOpen;
+    if (state.mtrKeypadOpen) { state.mtrNearbyOpen = false; drawNear(); }
+    drawMtrKeypad();
+  });
   if (state.mtrQuery.trim()) drawSearch();
+  if (state.mtrKeypadOpen) drawMtrKeypad();
 
   // Aligned 📍 附近 MTR Stations toggle
   const drawNear = () => {
@@ -324,7 +404,11 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
   };
   document.getElementById("mtrnearbybtn")?.addEventListener("click", () => {
     state.mtrNearbyOpen = !state.mtrNearbyOpen;
-    if (state.mtrNearbyOpen) startLocWatch();
+    if (state.mtrNearbyOpen) {
+      state.mtrKeypadOpen = false;
+      drawMtrKeypad();
+      startLocWatch();
+    }
     drawNear();
   });
   const unsubLoc = addLocListener(() => { if (state.mtrNearbyOpen) drawNear(); });

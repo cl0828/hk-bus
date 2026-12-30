@@ -15,6 +15,7 @@ export const state = {
   tramNearbyOpen: false,
   mtrQuery: "",
   mtrNearbyOpen: false,
+  mtrKeypadOpen: false,
   mtrFareFrom: "",
   mtrFareTo: "",
   mtrLineDir: "UT",

@@ -619,6 +619,25 @@ export async function pickDeparture(r, boardStopIdx, ready, now) {
     }
     return { dep: sd.dep, basis: "scheduled", following };
   }
+  // MTR Bus (K12-K18 / K51-K76 / 506) static CSVs omit GTFS frequency bands; when connecting >25 min ahead,
+  // estimate feeder headway during standard MTR Bus daytime operating hours (05:45-23:45 HKT).
+  if (r.co === "MTRB" && !r.bands?.length) {
+    const p = hktParts(ready);
+    const isPeakOnly = /^(K14|K18|K52P|K58|K75S)$/.test(r.routeUp);
+    const okHour = isPeakOnly
+      ? isPeakAt(ready)
+      : p.minutes >= 5 * 60 + 45 && p.minutes <= 23 * 60 + 45;
+    if (okHour) {
+      const hw = isPeakAt(ready) ? 8 : 12;
+      const waitM = Math.round(hw / 2);
+      const dep = new Date(ms + waitM * 60000);
+      return {
+        dep,
+        basis: "scheduled",
+        following: [new Date(dep.getTime() + hw * 60000), new Date(dep.getTime() + 2 * hw * 60000)],
+      };
+    }
+  }
   return null;
 }
 
@@ -951,8 +970,8 @@ export async function computePlan({ planFrom, planTo, planMode, planTimeVal, pla
     }
   }
 
-  // Walking-transfer usefulness & rain rule
-  const hasTransferWalk = (o) => o.legs.some((l) => l.kind === "walk" && l.walkKind === "transfer");
+  // Walking-transfer usefulness & rain rule (short <=250m MTR station-exit walks to feeder buses are normal rail interchanges, not cross-street walks)
+  const hasTransferWalk = (o) => o.legs.some((l) => l.kind === "walk" && l.walkKind === "transfer" && !(o.hasMtr && (l.distM || 0) <= 250));
   const nonWalk = evaluated.filter((o) => !hasTransferWalk(o));
   const walkOpts = evaluated.filter(hasTransferWalk);
   let finalOptions;
@@ -1121,7 +1140,7 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
       const dLines = [...new Set(j.legs.filter((l) => l.delayed).map((l) => l.lineTc))].join("、");
       noticeWarnings.push({ kind: "diversion", route: dLines || "港鐵", summaryTc: `港鐵 ${dLines} 現時延誤，車程可能較平常長` });
     }
-    if (planMode === "now" && !extraBusLeg) {
+    if (planMode === "now" && (!extraBusLeg || !busBefore)) {
       const sc = await mtrMod.fetchMtrSchedule(firstMtr.lineCode, firstMtr.fromCode);
       if (sc?.suspended) return null;
       const dirTrains = (sc?.[firstMtr.dir] || []).filter((t) => {
@@ -1214,11 +1233,17 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
     // Gate exit buffer (2 min)
     curMs += 2 * 60000;
 
-    if (extraBusLeg && !busBefore) {
-      if (extraBusLeg.xferWalk) legs.push(extraBusLeg.xferWalk);
-      legs.push(extraBusLeg.busLeg);
-      if (extraBusLeg.endWalk) legs.push(extraBusLeg.endWalk);
-      curMs = extraBusLeg.finalArrMs;
+    let resolvedAfterBus = extraBusLeg;
+    if (!busBefore && typeof extraBusLeg === "function") {
+      resolvedAfterBus = await extraBusLeg(curMs);
+      if (!resolvedAfterBus) return null;
+    }
+
+    if (resolvedAfterBus && !busBefore) {
+      if (resolvedAfterBus.xferWalk) legs.push(resolvedAfterBus.xferWalk);
+      legs.push(resolvedAfterBus.busLeg);
+      if (resolvedAfterBus.endWalk) legs.push(resolvedAfterBus.endWalk);
+      curMs = resolvedAfterBus.finalArrMs;
     } else if (endWalkObj) {
       const eArr = new Date(curMs + endWalkMin * 60000);
       legs.push({ ...endWalkObj, dep: new Date(curMs), arr: eArr });
@@ -1246,7 +1271,8 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
       elderly: fareEld?.fare ?? null,
       joyyou: fareJoy?.fare ?? null,
     };
-    const busFareAdt = extraBusLeg ? (extraBusLeg.busLeg.mtrFreeTransfer ? 0 : (extraBusLeg.busLeg.fare ?? 0)) : 0;
+    const busExtra = busBefore ? extraBusLeg : resolvedAfterBus;
+    const busFareAdt = busExtra ? (busExtra.busLeg.mtrFreeTransfer ? 0 : (busExtra.busLeg.fare ?? 0)) : 0;
     const totalFare = fareAdt?.fare != null ? Math.round((fareAdt.fare + busFareAdt) * 10) / 10 : null;
     const walkDistM = legs.filter((l) => l.kind === "walk").reduce((s, l) => s + (l.distM || 0), 0);
 
@@ -1258,17 +1284,17 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
       mtrFaresByType,
       mtrFareInfo: fareAdt,
       firstClass: j.firstClass,
-      mtrBusFreeNote: extraBusLeg?.busLeg?.mtrFreeTransfer ? "港鐵巴士免費轉乘港鐵（巴士程 $0）" : "",
+      mtrBusFreeNote: busExtra?.busLeg?.mtrFreeTransfer ? "港鐵巴士免費轉乘港鐵（巴士程 $0）" : "",
       fareComplete: totalFare != null,
       depart,
       arrive,
       durationMin,
-      waitMin: extraBusLeg ? extraBusLeg.waitMin : Math.max(0, Math.round((boardMs - (planTime.getTime() + startWalkMin * 60000)) / 60000)),
+      waitMin: busBefore && busExtra ? busExtra.waitMin : Math.max(0, Math.round((boardMs - (planTime.getTime() + startWalkMin * 60000)) / 60000)),
       totalMin,
       walkOnly: false,
       hasMtr: true,
-      transfers: j.transfers + (extraBusLeg ? 1 : 0),
-      basis: extraBusLeg ? (basis === "live" || extraBusLeg.basis === "live" ? "mixed" : "scheduled") : basis,
+      transfers: j.transfers + (busExtra ? 1 : 0),
+      basis: busExtra ? (basis === "live" || busExtra.basis === "live" ? "mixed" : "scheduled") : basis,
       late: planMode === "arrive" && target ? arrive.getTime() > target.getTime() : false,
       rainWalk: adverseWalk && walkDistM > 250,
       bbiNote: false,
@@ -1303,24 +1329,30 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
     }
   }
 
-  // 2. Hybrid Bus -> MTR (when Bus+MTR both enabled, origin > 450m from MTR, dest has MTR within 900m)
-  const allowBus = !planModes || planModes.bus !== false;
-  if (allowBus && destNear.length && (!origNear.length || origNear[0].dist > 450)) {
+  // 2. Hybrid Bus -> MTR (origin > 450m from MTR, dest has MTR within 900m).
+  // When only 🚇 港鐵 is selected (bus=false), still include MTR's own free feeder network (MTRB K-lines / 506).
+  const allowAnyBus = !planModes || planModes.bus !== false;
+  if (destNear.length && (!origNear.length || origNear[0].dist > 450)) {
     const nearBusGroups = planFrom.type === "group"
-      ? [{ g: store.GROUPS[planFrom.idx], dist: 0 }]
+      ? [
+          { g: store.GROUPS[planFrom.idx], dist: 0 },
+          ...nearestGroups(fromPoint.lat, fromPoint.lng, 220, 6).filter((x) => x.g.idx !== planFrom.idx),
+        ]
       : nearestGroups(fromPoint.lat, fromPoint.lng, 450, 8);
     const seenBusMtr = new Set();
     const hybridCands = [];
     for (const { g, dist: startDist } of nearBusGroups) {
       if (!g || g.cos.every((c) => c === "TRAM")) continue;
+      if (!allowAnyBus && !g.cos.includes("MTRB")) continue;
       for (const [ri, info] of store.groupRoutes[g.idx].entries()) {
         const r = store.ROUTES[ri];
         if (!r || r.co === "TRAM" || r.special) continue;
-        // Find first downstream stop within 250 m of an MTR station
+        if (!allowAnyBus && r.co !== "MTRB") continue;
+        // Find first downstream stop within 300 m of an MTR station
         let bestHub = null;
         for (let sq = info.seq + 1; sq <= r.stopIdxs.length; sq++) {
           const st = store.STOPS[r.stopIdxs[sq - 1]];
-          const nearStas = mtrMod.nearestMtrStations(st.lat, st.lng, 250, 1);
+          const nearStas = mtrMod.nearestMtrStations(st.lat, st.lng, 300, 1);
           if (!nearStas.length) continue;
           const hubSta = nearStas[0].st;
           if (hubSta.code === destNear[0].st.code) continue;
@@ -1382,6 +1414,116 @@ async function generateMtrPlanOptions({ planFrom, planTo, fromPoint, toPoint, pl
         basis: depPick.basis,
         readyAtMtrMs: busArr.getTime() + xferWalkMin * 60000,
       }, true);
+      if (opt) out.push(opt);
+    }
+  }
+
+  // 3. Hybrid MTR -> Bus (origin has MTR within 900m, dest > 450m from MTR — e.g. 大水坑站 -> 屯門站 -> 港鐵巴士 K53/K51 -> 海景花園).
+  // When only 🚇 港鐵 is selected (bus=false), still include MTR's own free feeder network (MTRB K-lines / 506).
+  if (origNear.length && (!destNear.length || destNear[0].dist > 450)) {
+    const nearDestGroups = planTo.type === "group"
+      ? [
+          { g: store.GROUPS[planTo.idx], dist: 0 },
+          ...nearestGroups(toPoint.lat, toPoint.lng, 220, 6).filter((x) => x.g.idx !== planTo.idx),
+        ]
+      : nearestGroups(toPoint.lat, toPoint.lng, 450, 8);
+    const seenMtrBus = new Set();
+    const mtrBusCands = [];
+    for (const { g, dist: endDist } of nearDestGroups) {
+      if (!g || g.cos.every((c) => c === "TRAM")) continue;
+      if (!allowAnyBus && !g.cos.includes("MTRB")) continue;
+      for (const [ri, info] of store.groupRoutes[g.idx].entries()) {
+        const r = store.ROUTES[ri];
+        if (!r || r.co === "TRAM" || r.special || info.seq <= 1) continue;
+        if (!allowAnyBus && r.co !== "MTRB") continue;
+        // Scan upstream stops within 300 m of an MTR station; prefer shortest connecting bus ride & closest hub
+        let bestHub = null;
+        for (let sq = 1; sq < info.seq; sq++) {
+          const st = store.STOPS[r.stopIdxs[sq - 1]];
+          const nearStas = mtrMod.nearestMtrStations(st.lat, st.lng, 300, 1);
+          if (!nearStas.length) continue;
+          const hubSta = nearStas[0].st;
+          if (hubSta.code === origNear[0].st.code) continue;
+          const busRide = legRideMin(r, sq, info.seq, planTime) ?? 15;
+          if (!bestHub || busRide < bestHub.busRide || (busRide === bestHub.busRide && nearStas[0].dist < bestHub.hubDist)) {
+            bestHub = {
+              r,
+              onSeq: sq,
+              offSeq: info.seq,
+              boardStopIdx: r.stopIdxs[sq - 1],
+              alightStopIdx: info.stopIdx,
+              busRide,
+              hubSta,
+              hubDist: nearStas[0].dist,
+              endDist,
+            };
+          }
+        }
+        if (bestHub && bestHub.busRide <= 40) {
+          const key = `${bestHub.hubSta.code}|${r.route}`;
+          if (!seenMtrBus.has(key)) {
+            seenMtrBus.add(key);
+            mtrBusCands.push(bestHub);
+          }
+        }
+      }
+    }
+    // Prefer free MTR Bus (K/506) feeders & shortest connecting bus ride
+    mtrBusCands.sort((a, b) =>
+      ((a.r.co === "MTRB" ? -8 : 0) + a.busRide + a.hubDist / 200)
+      - ((b.r.co === "MTRB" ? -8 : 0) + b.busRide + b.hubDist / 200),
+    );
+    const origEntry = origNear[0];
+    const sw = origEntry.dist > 50
+      ? {
+          kind: "walk", walkKind: "place-start", boardTc: fromPoint.nameTc, alightTc: `${origEntry.st.tc}站`,
+          boardLat: fromPoint.lat, boardLng: fromPoint.lng, alightLat: origEntry.st.lat, alightLng: origEntry.st.lng,
+          ...estimatedWalk(Math.round(origEntry.dist)), straightM: Math.round(origEntry.dist),
+        }
+      : null;
+    for (const h of mtrBusCands.slice(0, 4)) {
+      const j = routerMod.findMtrJourney(origEntry.st.code, h.hubSta.code, { nowParts, avoidLines, delayedLines });
+      if (!j) continue;
+      const bSt = store.STOPS[h.boardStopIdx], aSt = store.STOPS[h.alightStopIdx];
+      const xferWalkMin = Math.max(2, Math.round(h.hubDist / 75));
+      const endWalkObj = h.endDist > 50
+        ? {
+            kind: "walk", walkKind: "place-end", boardTc: aSt.nameTc, alightTc: toPoint.nameTc,
+            boardLat: aSt.lat, boardLng: aSt.lng, alightLat: toPoint.lat, alightLng: toPoint.lng,
+            ...estimatedWalk(Math.round(h.endDist)), straightM: Math.round(h.endDist),
+          }
+        : null;
+      const opt = await buildMtrOption(j, sw, null, async (mtrExitMs) => {
+        const readyAtBus = new Date(mtrExitMs + xferWalkMin * 60000);
+        const depPick = await pickDeparture(h.r, h.boardStopIdx, readyAtBus, now);
+        if (!depPick) return null;
+        const busArr = new Date(depPick.dep.getTime() + h.busRide * 60000);
+        const endWalkMin = endWalkObj ? endWalkObj.walkMin : 0;
+        const finalArrMs = busArr.getTime() + endWalkMin * 60000;
+        const lf = legFare(h.r, h.onSeq, h.offSeq);
+        return {
+          xferWalk: {
+            kind: "walk", walkKind: "transfer", boardTc: `${h.hubSta.tc}站`, alightTc: bSt.nameTc,
+            boardLat: h.hubSta.lat, boardLng: h.hubSta.lng, alightLat: bSt.lat, alightLng: bSt.lng,
+            distM: Math.round(h.hubDist), walkMin: xferWalkMin, straightM: Math.round(h.hubDist), walkBasis: "estimated",
+            dep: new Date(mtrExitMs), arr: readyAtBus,
+          },
+          busLeg: {
+            kind: "bus", r: h.r, routeIdx: h.r.idx, boardSeq: h.onSeq, alightSeq: h.offSeq,
+            boardTc: bSt.nameTc, alightTc: aSt.nameTc,
+            boardGroupIdx: store.groupByStopIdx.get(h.boardStopIdx)?.idx,
+            alightGroupIdx: store.groupByStopIdx.get(h.alightStopIdx)?.idx,
+            boardLat: bSt.lat, boardLng: bSt.lng, alightLat: aSt.lat, alightLng: aSt.lng,
+            dep: depPick.dep, arr: busArr, rideMin: h.busRide, stopsTravelled: h.offSeq - h.onSeq,
+            fare: lf.fare, fareKind: lf.kind, fareTapOut: lf.tapOut,
+            basis: depPick.basis, isFirst: false, isLast: false,
+            mtrFreeTransfer: h.r.co === "MTRB",
+          },
+          endWalk: endWalkObj ? { ...endWalkObj, dep: busArr, arr: new Date(finalArrMs) } : null,
+          finalArrMs,
+          basis: depPick.basis,
+        };
+      }, false);
       if (opt) out.push(opt);
     }
   }

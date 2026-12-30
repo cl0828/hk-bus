@@ -1,4 +1,4 @@
-# 香港巴士、港鐵及電車路線到站時間 (`hk-bus` v7.0)
+# 香港巴士、港鐵及電車路線到站時間 (`hk-bus` v7.0.1)
 
 Zero-build, offline-ready Progressive Web App (PWA) for Hong Kong bus, MTR heavy rail & tram routes, live ETAs, multi-modal journey & custom transfer planning, BBI & MTR Bus free-transfer discounts, photo stop lookup, and visual alight reminders — hosted directly on **GitHub Pages** (`https://cl0828.github.io/hk-bus/`).
 
