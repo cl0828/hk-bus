@@ -19,6 +19,7 @@ import {
   mtrCrossBorderStatus,
   mtrLine,
   mtrLineServiceStatus,
+  mtrSpecialServiceNotice,
   mtrStation,
   mtrStore,
   nearestMtrStations,
@@ -134,6 +135,7 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
   }
 
   const nowParts = hktNow();
+  const specialNotice = mtrSpecialServiceNotice(nowParts);
   const lineStatuses = MTR_LINE_ORDER.map((lc) => ({
     lc,
     lm: mtrLine(lc),
@@ -146,7 +148,9 @@ export async function renderMtrBrowser($app, { topChromeHtml, bindTopChrome }) {
   const borderAlerts = mtrCrossBorderStatus("ADM", nowParts);
 
   let lastBannerHtml = "";
-  if (overnightLines.length) {
+  if (specialNotice) {
+    lastBannerHtml = `<div id="mtrlastbanner" class="peak" role="status" style="margin:8px 0 4px">🌙 <span class="accent">${esc(specialNotice.titleTc)}</span><div class="dim small" style="font-weight:400;margin-top:2px">${esc(specialNotice.detailTc)}</div></div>`;
+  } else if (overnightLines.length) {
     lastBannerHtml = `<div id="mtrlastbanner" class="peak" role="status" style="margin:8px 0 4px">🌙 <span class="accent">${esc(overnightLines[0].st.label || "通宵服務進行中")}</span><div class="dim small" style="font-weight:400;margin-top:2px">市區路綫通宵行駛；機場快綫、迪士尼綫及過境羅湖／落馬洲維持正常尾班時間。</div></div>`;
   } else if (endedLines.length === lineStatuses.length) {
     lastBannerHtml = `<div id="mtrlastbanner" class="peak" role="status" style="margin:8px 0 4px">🌙 <span class="accent">今日港鐵各綫已收車</span><div class="dim small" style="font-weight:400;margin-top:2px">各綫頭班車約 05:30–06:20 陸續開出；點入車站可查看附近通宵巴士（N 線）建議。</div></div>`;
@@ -451,6 +455,9 @@ export async function renderMtrStation($app, code, backLabel) {
     return;
   }
 
+  const staSpecial = mtrSpecialServiceNotice(hktNow());
+  const staHasOvernight = staSpecial && st.lines.some((lc) => !(staSpecial.excludeLines || []).includes(lc));
+
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回港鐵")}</button>
     <div class="favrow" style="margin-top:8px;align-items:center">
@@ -461,6 +468,7 @@ export async function renderMtrStation($app, code, backLabel) {
       </div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">${st.lines.map((lc) => linePillHtml(lc, true)).join("")}</div>
+    ${staHasOvernight ? `<div class="peak" role="status" style="margin:6px 0">🌙 <span class="accent">${esc(staSpecial.titleTc)}</span><div class="dim small" style="font-weight:400;margin-top:2px">${esc(staSpecial.detailTc)}</div></div>` : ""}
     ${st.racecourseOnly ? `<div class="peak" role="status" style="margin:6px 0">🏇 <span class="accent">馬場站只於沙田賽馬日開放</span>；非賽馬日請改用「火炭站」。此站不適用 $2 乘車優惠。</div>` : ""}
     ${st.crossBorder ? `<div class="peak" role="status" style="margin:6px 0">🛂 <span class="accent">過境口岸車站</span>：不適用 $2 長者／樂悠咭優惠；請留意口岸開放時間及尾班車。</div>` : ""}
     <div class="chips" style="margin:8px 0">
@@ -720,12 +728,16 @@ export async function renderMtrLine($app, lineCode, backLabel) {
     }
   });
 
+  const lineSpecial = mtrSpecialServiceNotice(hktNow());
+  const lineHasOvernight = lineSpecial && !(lineSpecial.excludeLines || []).includes(lc);
+
   $app.innerHTML = `
     <button class="accent bold" id="back">← ${esc(backLabel || "返回港鐵")}</button>
     <div style="margin-top:8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       <span class="mtr-pill" style="--mtr-c:${esc(lm.color)};font-size:15px;padding:4px 12px">${esc(lm.tc)}</span>
       <span class="dim small">${esc(lm.en)} · 全程約 ${cumMin} 分鐘 · 共 ${seq.length} 站${lc === "EAL" ? "（另設馬場支線）" : ""}</span>
     </div>
+    ${lineHasOvernight ? `<div class="peak" role="status" style="margin:6px 0">🌙 <span class="accent">${esc(lineSpecial.titleTc)}</span><div class="dim small" style="font-weight:400;margin-top:2px">${esc(lineSpecial.detailTc)}</div></div>` : ""}
     ${lm.firstClass ? `<div class="mtr-firstclass small">🎫 <strong>東鐵綫設有頭等車廂</strong>（第 4／6 卡）：上車前須於月台「頭等核准器」拍卡，額外車費等同該段東鐵綫普通車費（不適用 $2 優惠）。</div>` : ""}
     ${lm.noTwoDollar ? `<div class="peak" style="margin:6px 0;font-size:13px">✈️ 機場快綫不適用 $2 長者／樂悠咭乘車優惠。</div>` : ""}
     <div id="mtrlinestatus"></div>

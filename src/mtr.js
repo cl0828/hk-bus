@@ -218,6 +218,33 @@ export function activeMtrSpecialHours(ymd) {
   return mtrStore.specialHours.find((s) => s.date === ymd || (s.mmdd && ymd.endsWith(s.mmdd))) || null;
 }
 
+// Returns active special overnight service notice all day (06:00-23:59) on declared festive dates
+// (e.g. 24/12, 31/12, Lunar New Year's Eve) and through 04:30 the following morning.
+export function mtrSpecialServiceNotice(nowParts = hktNow()) {
+  if (!mtrStore.loaded) return null;
+  const mins = nowParts.minutes;
+  let sp = activeMtrSpecialHours(nowParts.ymd);
+  let fromPrevDay = false;
+  if (!sp && mins < 270 && nowParts.ymd) {
+    const dt = new Date(`${nowParts.ymd}T12:00:00+08:00`);
+    if (!Number.isNaN(dt.getTime())) {
+      const prevYmd = hktParts(dt.getTime() - 24 * 3600000).ymd;
+      sp = activeMtrSpecialHours(prevYmd);
+      fromPrevDay = Boolean(sp);
+    }
+  }
+  if (!sp?.overnight) return null;
+  // Don't show next night's notice before 06:00 unless continuing from yesterday's overnight
+  if (!fromPrevDay && mins < 360) return null;
+  const liveNow = fromPrevDay || mins >= 22 * 60;
+  return {
+    ...sp,
+    liveNow,
+    titleTc: liveNow ? `${sp.labelTc}進行中` : `今晚提供${sp.labelTc}`,
+    detailTc: "市區路綫通宵行駛；機場快綫、迪士尼綫及過境羅湖／落馬洲維持正常尾班時間。",
+  };
+}
+
 export function isEarlyBirdWindow(nowParts = hktNow(), exitCode = "") {
   if (!mtrStore.earlyBirdSet.has(exitCode)) return false;
   if (nowParts.weekdayMon0 > 4 || HK_HOLIDAYS.has(nowParts.ymd)) return false;

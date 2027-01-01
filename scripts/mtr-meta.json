@@ -279,6 +279,9 @@
   "promos": [],
   "specialHours": [
     { "mmdd": "12-24", "labelTc": "平安夜通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] },
-    { "mmdd": "12-31", "labelTc": "除夕夜通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] }
+    { "mmdd": "12-31", "labelTc": "除夕夜通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] },
+    { "date": "2027-02-05", "labelTc": "農曆年廿九通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] },
+    { "date": "2028-01-25", "labelTc": "農曆年三十通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] },
+    { "date": "2029-02-12", "labelTc": "農曆年三十通宵服務", "overnight": true, "excludeLines": ["AEL", "DRL"], "excludeDests": ["LOW", "LMC"] }
   ]
 }
