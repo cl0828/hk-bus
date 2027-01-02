@@ -1,6 +1,6 @@
-// Shared constants for Hong Kong Bus, MTR & Tram Routes (v7.0.2)
-export const APP_VERSION = "v7.0.2";
-export const APP_VERSION_DATE = "2027-01-01";
+// Shared constants for Hong Kong Bus, MTR & Tram Routes (v7.0.3)
+export const APP_VERSION = "v7.0.3";
+export const APP_VERSION_DATE = "2027-01-02";
 export const APP_VERSION_LABEL = `版本 ${APP_VERSION} · ${APP_VERSION_DATE}`;
 
 // Cloudflare Worker CORS relay for Hong Kong Tramways live ETAs & notices (hybrid: auto-falls back to TD GTFS timetables)

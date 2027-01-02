@@ -15,6 +15,7 @@ const OUT_PATH = join(ROOT, "mtr.json");
 const LINES_CSV_URL = "https://opendata.mtr.com.hk/data/mtr_lines_and_stations.csv";
 const FARES_CSV_URL = "https://opendata.mtr.com.hk/data/mtr_lines_fares.csv";
 const AEL_FARES_CSV_URL = "https://opendata.mtr.com.hk/data/airport_express_fares.csv";
+const HK_HOLIDAYS_1823_URL = "https://www.1823.gov.hk/common/ical/tc.json";
 
 function parseCsv(text) {
   const rows = [];
@@ -55,11 +56,36 @@ async function fetchText(url, name) {
 }
 
 const meta = JSON.parse(readFileSync(META_PATH, "utf8"));
-const [linesTxt, faresTxt, aelTxt] = await Promise.all([
+const [linesTxt, faresTxt, aelTxt, holJson] = await Promise.all([
   fetchText(LINES_CSV_URL, "mtr_lines_and_stations.csv"),
   fetchText(FARES_CSV_URL, "mtr_lines_fares.csv"),
   fetchText(AEL_FARES_CSV_URL, "airport_express_fares.csv"),
+  fetchText(HK_HOLIDAYS_1823_URL, "1823_holidays.json").then((t) => JSON.parse(t)).catch(() => null),
 ]);
+
+// Dynamically derive official HK Lunar New Year's Eve overnight dates from HKSAR 1823 ("農曆年初一" minus 1 day).
+// Avoids hardcoding dates and avoids ICU Chinese-calendar 4-min midnight drift (e.g. 2027-02-06 23:56 HKT new moon).
+const dynamicSpecialHours = [...(meta.specialHours || [])];
+const holidayYears = new Set();
+const vevents = holJson?.vcalendar?.[0]?.vevent || [];
+for (const ev of vevents) {
+  const dtRaw = String(ev?.dtstart?.[0] || "");
+  if (!/^\d{8}$/.test(dtRaw)) continue;
+  holidayYears.add(dtRaw.slice(0, 4));
+  if (!String(ev?.summary || "").includes("農曆年初一")) continue;
+  const cny1 = new Date(`${dtRaw.slice(0, 4)}-${dtRaw.slice(4, 6)}-${dtRaw.slice(6, 8)}T12:00:00+08:00`);
+  const eveYmd = new Date(cny1.getTime() - 86400000).toISOString().slice(0, 10);
+  if (!dynamicSpecialHours.some((s) => s.date === eveYmd)) {
+    dynamicSpecialHours.push({
+      date: eveYmd,
+      labelTc: "農曆除夕通宵服務",
+      overnight: true,
+      excludeLines: ["AEL", "DRL"],
+      excludeDests: ["LOW", "LMC"],
+      source: "1823",
+    });
+  }
+}
 
 const parsedLines = parseCsv(linesTxt);
 const parsedFares = parseCsv(faresTxt);
@@ -242,7 +268,8 @@ const payload = {
   interchanges,
   earlyBirdExits: meta.earlyBirdExits || [],
   promos: meta.promos || [],
-  specialHours: meta.specialHours || [],
+  specialHours: dynamicSpecialHours,
+  specialHoursCoveredYears: [...holidayYears].sort(),
   fares: { n: N, adt, chd, eld, joy },
 };
 

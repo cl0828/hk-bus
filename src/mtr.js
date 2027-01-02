@@ -86,6 +86,7 @@ export function initMtr(raw) {
   mtrStore.earlyBirdSet = new Set(raw.earlyBirdExits || []);
   mtrStore.promos = Array.isArray(raw.promos) ? raw.promos : [];
   mtrStore.specialHours = Array.isArray(raw.specialHours) ? raw.specialHours : [];
+  mtrStore.specialHoursCoveredYears = new Set(Array.isArray(raw.specialHoursCoveredYears) ? raw.specialHoursCoveredYears : []);
   mtrStore.fares = raw.fares;
   mtrStore.loaded = true;
   return true;
@@ -213,13 +214,50 @@ export function activeMtrPromo(ymd) {
   return mtrStore.promos.find((p) => p.date === ymd || (p.mmdd && ymd.endsWith(p.mmdd))) || null;
 }
 
-export function activeMtrSpecialHours(ymd) {
-  if (!mtrStore.loaded || !mtrStore.specialHours.length) return null;
-  return mtrStore.specialHours.find((s) => s.date === ymd || (s.mmdd && ymd.endsWith(s.mmdd))) || null;
+let chineseCalFmt = null;
+function isLunarNewYearEveByIntl(ymd) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ""))) return false;
+  try {
+    if (!chineseCalFmt) {
+      chineseCalFmt = new Intl.DateTimeFormat("en-u-ca-chinese", {
+        timeZone: "Asia/Hong_Kong",
+        month: "numeric",
+        day: "numeric",
+      });
+    }
+    const nextDay = new Date(Date.parse(`${ymd}T12:00:00+08:00`) + 86400000);
+    if (Number.isNaN(nextDay.getTime())) return false;
+    const parts = Object.fromEntries(chineseCalFmt.formatToParts(nextDay).map((p) => [p.type, p.value]));
+    return parts.month === "1" && parts.day === "1";
+  } catch {
+    return false;
+  }
 }
 
+export function activeMtrSpecialHours(ymd) {
+  if (!mtrStore.loaded || !ymd) return null;
+  const hit = mtrStore.specialHours.find((s) => s.date === ymd || (s.mmdd && ymd.endsWith(s.mmdd)));
+  if (hit) return hit;
+  // Dynamic runtime fallback for far-future years not yet published in HKSAR 1823 holiday JSON
+  const yr = String(ymd).slice(0, 4);
+  if (!mtrStore.specialHoursCoveredYears?.has(yr) && isLunarNewYearEveByIntl(ymd)) {
+    return {
+      date: ymd,
+      labelTc: "農曆除夕通宵服務",
+      overnight: true,
+      excludeLines: ["AEL", "DRL"],
+      excludeDests: ["LOW", "LMC"],
+      source: "intl",
+    };
+  }
+  return null;
+}
+
+let liveTdOvernightNotice = null;
+
 // Returns active special overnight service notice all day (06:00-23:59) on declared festive dates
-// (e.g. 24/12, 31/12, Lunar New Year's Eve) and through 04:30 the following morning.
+// (12-24, 12-31, HKSAR 1823 / Intl dynamic Lunar New Year's Eve) and through 04:30 the following morning,
+// OR whenever live TD trafficnews.xml announces an ad-hoc MTR overnight / extended service night.
 export function mtrSpecialServiceNotice(nowParts = hktNow()) {
   if (!mtrStore.loaded) return null;
   const mins = nowParts.minutes;
@@ -232,6 +270,17 @@ export function mtrSpecialServiceNotice(nowParts = hktNow()) {
       sp = activeMtrSpecialHours(prevYmd);
       fromPrevDay = Boolean(sp);
     }
+  }
+  if (!sp && liveTdOvernightNotice && Date.now() - liveTdOvernightNotice.at < 30 * 60000) {
+    return {
+      labelTc: liveTdOvernightNotice.titleTc,
+      overnight: true,
+      excludeLines: ["AEL", "DRL"],
+      liveNow: true,
+      titleTc: liveTdOvernightNotice.titleTc,
+      detailTc: liveTdOvernightNotice.detailTc,
+      source: "TD",
+    };
   }
   if (!sp?.overnight) return null;
   // Don't show next night's notice before 06:00 unless continuing from yesterday's overnight
@@ -455,12 +504,21 @@ export async function fetchMtrStatus() {
     }
   }
 
-  // Layer 3: TD trafficnews.xml cross-check
+  // Layer 3: TD trafficnews.xml cross-check (also detects ad-hoc MTR overnight / extended service notices)
   try {
     const news = await fetchTrafficNews();
+    let foundTdOvernight = null;
     for (const item of news || []) {
       const body = [item?.headingTc, item?.detailTc, item?.contentTc].filter(Boolean).join(" · ");
       if (!/港鐵|鐵路|東鐵|屯馬|荃灣|港島|觀塘|將軍澳|東涌|南港島|機場快|迪士尼/.test(body)) continue;
+      if (/通宵服務|通宵行駛|通宵列車|延長服務時間/.test(body)) {
+        foundTdOvernight = {
+          at: Date.now(),
+          titleTc: "港鐵特別通宵／延長服務（運輸署消息）",
+          detailTc: body.slice(0, 140),
+        };
+        continue;
+      }
       for (const lc of MTR_LINE_ORDER) {
         const lm = mtrStore.lines[lc];
         if (!lm) continue;
@@ -481,6 +539,7 @@ export async function fetchMtrStatus() {
         }
       }
     }
+    liveTdOvernightNotice = foundTdOvernight;
   } catch { /* non-fatal */ }
 
   rygCache = { at: Date.now(), map };

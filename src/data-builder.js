@@ -949,7 +949,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
       }
     }
   }
-  let kmbUnknownFetched = 0, kmbUnknownFailed = 0;
+  let kmbUnknownFetched = 0, kmbUnknownFailed = 0, kmbUnknownOrphaned = 0;
   if (kmbUnknownIds.size) {
     onProgress(`補充九巴新車站資料中（${kmbUnknownIds.size} 個）…`);
     await mapLimit([...kmbUnknownIds], 6, async (stopId) => {
@@ -961,6 +961,11 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
           2,
         );
         const d = raw?.data;
+        if (d && typeof d === "object" && Object.keys(d).length === 0) {
+          // Upstream KMB orphaned/removed stop ID (HTTP 200 {"data":{}}) — not a download failure.
+          kmbUnknownOrphaned++;
+          return;
+        }
         const lat = parseFloat(d?.lat), lng = parseFloat(d?.long);
         if (!d || String(d.stop) !== stopId || !d.name_tc || !Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0) {
           throw incomplete("九巴新車站資料");
@@ -1004,7 +1009,7 @@ export async function rebuildDataFromOfficial(baseData, onProgress = () => {}, o
   }
   if (kmbUnknownFailed > 0) {
     partial.push(`九巴 ${kmbUnknownFailed} 個新車站資料未能下載（相關站序沿用現有資料，新增路線方向未加入）`);
-  } else if (kmbDeferredNew > 0 && kmbRouteStops.length) {
+  } else if (kmbDeferredNew > 0 && kmbRouteStops.length && !kmbUnknownOrphaned) {
     partial.push(`九巴 ${kmbDeferredNew} 條新增路線方向未有完整站序，未加入`);
   }
 
